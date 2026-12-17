@@ -62,7 +62,31 @@ jobs:
           path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
 
-      - name: Publish release
+      # Pushing to main builds the APK; if the versionName in app/build.gradle
+      # has no release yet, the same run tags and publishes it so installed
+      # copies pick it up through the in-app updater. Events created with
+      # GITHUB_TOKEN do not re-trigger workflows, so this cannot loop.
+      - name: Auto tag and release on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APK: ${{ steps.apk.outputs.path }}
+        run: |
+          VERSION=$(grep -oP 'versionName\s+"\K[^"]+' app/build.gradle)
+          TAG="v${VERSION}"
+          echo "version=$VERSION tag=$TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists - nothing to do"
+          else
+            gh release create "$TAG" "$APK" \
+              --target "$GITHUB_SHA" \
+              --title "$TAG" \
+              --generate-notes
+            echo "published release $TAG"
+          fi
+
+      # Manual tag pushes still work as a release trigger on their own.
+      - name: Publish release from tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:

@@ -12,6 +12,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.content.pm.PackageManager;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -35,6 +37,15 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -53,6 +64,9 @@ import java.util.List;
 // comes back to the page once the external app returns.
 public class MainActivity extends Activity {
   private static final String HOME = "https://muse.ai/";
+  private static final String LATEST_RELEASE_URL =
+      "https://api.github.com/repos/famgua-gif/Muse-multidesk-mobile/releases/latest";
+  private static final String UPDATE_PREFS = "muse_multidesk_update";
 
   private static final String[] COOKIE_HOSTS = {
     "https://muse.ai/",
@@ -114,12 +128,22 @@ public class MainActivity extends Activity {
   private WebView web;
   private ProgressBar bar;
   private Button accountBtn;
+  private Button updateBtn;
   private final Handler ui = new Handler(Looper.getMainLooper());
 
   private boolean leftForAuth;
   private long leftAt;
   private String pendingLs;
   private WebView popup;
+
+  // Auto-update state: the app polls the GitHub release feed and, when a newer
+  // tag than its own versionName is published there, offers the release APK.
+  private String latestTag;
+  private String latestApkUrl;
+  private boolean checkingUpdate;
+  private boolean downloadingUpdate;
+  private boolean waitingInstallPermission;
+  private long lastUpdateCheck;
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
@@ -137,6 +161,7 @@ public class MainActivity extends Activity {
     pendingLs = prefs.getString("ls_" + activeId, null);
     updateAccountLabel();
     web.loadUrl(HOME);
+    ui.postDelayed(() -> checkUpdate(true), 1200);
   }
 
   /* ---------- UI ---------- */
@@ -163,6 +188,18 @@ public class MainActivity extends Activity {
 
     TextView spacer = new TextView(this);
     top.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+    updateBtn = new Button(this);
+    updateBtn.setAllCaps(false);
+    updateBtn.setText("Update");
+    updateBtn.setTextColor(Color.parseColor("#0f1016"));
+    updateBtn.setBackgroundColor(Color.parseColor("#6c8cff"));
+    updateBtn.setVisibility(View.GONE);
+    updateBtn.setOnClickListener(v -> promptUpdate());
+    LinearLayout.LayoutParams updateLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+    updateLp.rightMargin = dp(6);
+    top.addView(updateBtn, updateLp);
 
     Button reload = new Button(this);
     reload.setAllCaps(false);
@@ -479,6 +516,227 @@ public class MainActivity extends Activity {
     if (leftForAuth && System.currentTimeMillis() - leftAt > 800) {
       leftForAuth = false;
       if (web != null) web.reload();
+    }
+    if (waitingInstallPermission && canInstallPackages()) {
+      waitingInstallPermission = false;
+      startUpdateDownload();
+    }
+  }
+
+  /* ---------- Auto-update from GitHub releases ---------- */
+
+  private String appVersion() {
+    try {
+      return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+    } catch (Exception e) {
+      return "0";
+    }
+  }
+
+  private boolean canInstallPackages() {
+    try {
+      return getPackageManager().canRequestPackageInstalls();
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  // "v1.2.3" vs "1.2.2" -> positive when the tag is newer.
+  private static int compareVersions(String a, String b) {
+    String[] x = cleanVersion(a).split("\\.");
+    String[] y = cleanVersion(b).split("\\.");
+    int n = Math.max(x.length, y.length);
+    for (int i = 0; i < n; i++) {
+      int xi = i < x.length ? parseIntOrZero(x[i]) : 0;
+      int yi = i < y.length ? parseIntOrZero(y[i]) : 0;
+      if (xi != yi) return xi > yi ? 1 : -1;
+    }
+    return 0;
+  }
+
+  private static String cleanVersion(String v) {
+    if (v == null) return "0";
+    String s = v.trim();
+    if (s.startsWith("v") || s.startsWith("V")) s = s.substring(1);
+    int dash = s.indexOf('-');
+    if (dash > 0) s = s.substring(0, dash);
+    return s.isEmpty() ? "0" : s;
+  }
+
+  private static int parseIntOrZero(String s) {
+    try {
+      return Integer.parseInt(s.replaceAll("[^0-9].*$", ""));
+    } catch (Exception e) {
+      return 0;
+    }
+  }
+
+  private void checkUpdate(boolean silent) {
+    if (checkingUpdate || downloadingUpdate) return;
+    long now = System.currentTimeMillis();
+    if (silent && now - lastUpdateCheck < 60000L) return;
+    lastUpdateCheck = now;
+    checkingUpdate = true;
+    new Thread(() -> {
+      String tag = null;
+      String url = null;
+      HttpURLConnection c = null;
+      try {
+        c = (HttpURLConnection) new URL(LATEST_RELEASE_URL).openConnection();
+        c.setConnectTimeout(12000);
+        c.setReadTimeout(12000);
+        c.setInstanceFollowRedirects(true);
+        c.setRequestProperty("Accept", "application/vnd.github+json");
+        c.setRequestProperty("User-Agent", "MuseMultidesk-Android");
+        if (c.getResponseCode() == 200) {
+          ByteArrayOutputStream bo = new ByteArrayOutputStream();
+          try (InputStream in = c.getInputStream()) {
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+          }
+          JSONObject o = new JSONObject(bo.toString("UTF-8"));
+          tag = o.optString("tag_name", "");
+          JSONArray assets = o.optJSONArray("assets");
+          if (assets != null) {
+            for (int i = 0; i < assets.length(); i++) {
+              JSONObject a = assets.optJSONObject(i);
+              if (a == null) continue;
+              String name = a.optString("name", "");
+              if (name.endsWith(".apk")) {
+                url = a.optString("browser_download_url", null);
+                break;
+              }
+            }
+          }
+        }
+      } catch (Exception ignored) {
+      } finally {
+        if (c != null) c.disconnect();
+      }
+      final String foundTag = tag;
+      final String foundUrl = url;
+      ui.post(() -> {
+        checkingUpdate = false;
+        if (foundTag == null || foundTag.isEmpty() || foundUrl == null || foundUrl.isEmpty()) {
+          if (!silent) Toast.makeText(this, "Gagal cek update", Toast.LENGTH_SHORT).show();
+          return;
+        }
+        if (compareVersions(foundTag, appVersion()) <= 0) {
+          updateBtn.setVisibility(View.GONE);
+          if (!silent) {
+            Toast.makeText(this, "Sudah versi terbaru (" + appVersion() + ")", Toast.LENGTH_SHORT).show();
+          }
+          return;
+        }
+        latestTag = foundTag;
+        latestApkUrl = foundUrl;
+        updateBtn.setText("Update " + foundTag);
+        updateBtn.setVisibility(View.VISIBLE);
+        if (!silent) promptUpdate();
+      });
+    }, "muse-update-check").start();
+  }
+
+  private void promptUpdate() {
+    if (latestTag == null || latestApkUrl == null) {
+      checkUpdate(false);
+      return;
+    }
+    new AlertDialog.Builder(this)
+        .setTitle("Update tersedia")
+        .setMessage("Versi " + latestTag + " sudah di GitHub (terpasang: " + appVersion() + "). Unduh dan pasang sekarang?")
+        .setPositiveButton("Update sekarang", (d, w) -> startUpdateDownload())
+        .setNegativeButton("Nanti", null)
+        .show();
+  }
+
+  private void startUpdateDownload() {
+    if (downloadingUpdate || latestApkUrl == null) return;
+    if (!canInstallPackages()) {
+      waitingInstallPermission = true;
+      Toast.makeText(this, "Izinkan install aplikasi ini, lalu kembali", Toast.LENGTH_LONG).show();
+      try {
+        Intent it = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:" + getPackageName()));
+        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(it);
+      } catch (Exception e) {
+        Toast.makeText(this, "Buka Setelan > Install unknown apps", Toast.LENGTH_LONG).show();
+      }
+      return;
+    }
+    downloadingUpdate = true;
+    updateBtn.setEnabled(false);
+    updateBtn.setText("Mengunduh...");
+    Toast.makeText(this, "Mengunduh update " + latestTag, Toast.LENGTH_SHORT).show();
+    final String url = latestApkUrl;
+    new Thread(() -> {
+      boolean ok = false;
+      HttpURLConnection c = null;
+      File tmp = new File(getCacheDir(), ApkProvider.FILE_NAME + ".part");
+      File out = ApkProvider.file(this);
+      try {
+        c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(30000);
+        c.setInstanceFollowRedirects(true);
+        c.setRequestProperty("User-Agent", "MuseMultidesk-Android");
+        if (c.getResponseCode() == 200) {
+          try (InputStream in = c.getInputStream();
+               OutputStream os = new FileOutputStream(tmp)) {
+            byte[] b = new byte[16384];
+            int n;
+            while ((n = in.read(b)) > 0) os.write(b, 0, n);
+            os.flush();
+          }
+          ok = tmp.length() > 0 && tmp.renameTo(out);
+        } else if (out.exists() && out.length() > 0) {
+          ok = true; // already downloaded earlier
+        }
+      } catch (Exception ignored) {
+      } finally {
+        if (c != null) c.disconnect();
+        if (tmp.exists()) tmp.delete();
+      }
+      final boolean done = ok;
+      ui.post(() -> {
+        downloadingUpdate = false;
+        updateBtn.setEnabled(true);
+        if (!done) {
+          updateBtn.setText("Update " + (latestTag == null ? "" : latestTag));
+          Toast.makeText(this, "Gagal mengunduh update", Toast.LENGTH_SHORT).show();
+          return;
+        }
+        installUpdate();
+      });
+    }, "muse-update-download").start();
+  }
+
+  private void installUpdate() {
+    File f = ApkProvider.file(this);
+    if (!f.exists() || f.length() == 0) {
+      Toast.makeText(this, "File update tidak ada", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    if (!canInstallPackages()) {
+      waitingInstallPermission = true;
+      try {
+        Intent it = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:" + getPackageName()));
+        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(it);
+      } catch (Exception ignored) {
+      }
+      return;
+    }
+    try {
+      Intent it = new Intent(Intent.ACTION_VIEW);
+      it.setDataAndType(ApkProvider.uri(), ApkProvider.MIME);
+      it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+      startActivity(it);
+    } catch (Exception e) {
+      Toast.makeText(this, "Gagal membuka installer", Toast.LENGTH_SHORT).show();
     }
   }
 
