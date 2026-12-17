@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Three overlapping windows: the multidesk idea, drawn as flat vectors so the
+     icon costs a few hundred bytes and needs no density buckets. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:fillColor="#2A3350"
+        android:pathData="M30,34 h34 a4,4 0 0 1 4,4 v22 a4,4 0 0 1 -4,4 h-34 a4,4 0 0 1 -4,-4 v-22 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#3E4C7A"
+        android:pathData="M38,40 h34 a4,4 0 0 1 4,4 v22 a4,4 0 0 1 -4,4 h-34 a4,4 0 0 1 -4,-4 v-22 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#6C8CFF"
+        android:pathData="M46,46 h34 a4,4 0 0 1 4,4 v22 a4,4 0 0 1 -4,4 h-34 a4,4 0 0 1 -4,-4 v-22 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#0F1016"
+        android:pathData="M50,54 h26 v3 h-26 z M50,62 h18 v3 h-18 z" />
+</vector>

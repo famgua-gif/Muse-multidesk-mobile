@@ -1,0 +1,3 @@
+-keep class id.muse.multidesk.** { *; }
+-keepclassmembers class id.muse.multidesk.** { *; }
+-dontwarn android.webkit.**
