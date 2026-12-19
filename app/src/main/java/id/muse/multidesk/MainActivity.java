@@ -29,8 +29,10 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -49,6 +51,8 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 // One WebView, one account at a time. An account's cookie jar is snapshotted
 // into SharedPreferences on switch and restored before the page loads, so each
@@ -136,6 +140,25 @@ public class MainActivity extends Activity {
   private String pendingLs;
   private WebView popup;
 
+  private NotifStore notifStore;
+  private Button notifBtn;
+  private Button groupBtn;
+  private TextView taskStatus;
+  private boolean automating;
+  private Runnable afterPageLoad;
+  private int loadToken;
+  private int scanToken;
+
+  // Unified group chat controls (overlay on top of the single WebView).
+  private LinearLayout groupPanel;
+  private LinearLayout groupMessages;
+  private ScrollView groupScroll;
+  private EditText groupInput;
+  private Button groupSend;
+  private TextView groupPartLabel;
+  private TextView groupStatus;
+  private boolean groupSending;
+
   // Auto-update state: the app polls the GitHub release feed and, when a newer
   // tag than its own versionName is published there, offers the release APK.
   private String latestTag;
@@ -149,6 +172,7 @@ public class MainActivity extends Activity {
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     prefs = getSharedPreferences("muse_multidesk", MODE_PRIVATE);
+    notifStore = new NotifStore(prefs);
     loadAccounts();
     activeId = prefs.getInt("active", 1);
     if (findAccount(activeId) == null) {
@@ -171,12 +195,20 @@ public class MainActivity extends Activity {
     root.setOrientation(LinearLayout.VERTICAL);
     root.setBackgroundColor(Color.parseColor("#0f1016"));
 
+    HorizontalScrollView topScroll = new HorizontalScrollView(this);
+    topScroll.setHorizontalScrollBarEnabled(false);
+    topScroll.setBackgroundColor(Color.parseColor("#171923"));
+    topScroll.setFillViewport(true);
+
     LinearLayout top = new LinearLayout(this);
     top.setOrientation(LinearLayout.HORIZONTAL);
     top.setGravity(Gravity.CENTER_VERTICAL);
-    top.setBackgroundColor(Color.parseColor("#171923"));
-    int pad = dp(8);
+    int pad = dp(6);
     top.setPadding(pad, pad, pad, pad);
+
+    LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+    btnLp.rightMargin = dp(4);
 
     accountBtn = new Button(this);
     accountBtn.setAllCaps(false);
@@ -184,7 +216,33 @@ public class MainActivity extends Activity {
     accountBtn.setTextColor(Color.parseColor("#e7e9f3"));
     accountBtn.setBackgroundColor(Color.parseColor("#1e2130"));
     accountBtn.setOnClickListener(v -> showAccounts());
-    top.addView(accountBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+    top.addView(accountBtn, btnLp);
+
+    notifBtn = new Button(this);
+    notifBtn.setAllCaps(false);
+    notifBtn.setText("Notif");
+    notifBtn.setTextColor(Color.parseColor("#e7e9f3"));
+    notifBtn.setBackgroundColor(Color.parseColor("#1e2130"));
+    notifBtn.setOnClickListener(v -> showNotifCenter());
+    top.addView(notifBtn, btnLp);
+
+    groupBtn = new Button(this);
+    groupBtn.setAllCaps(false);
+    groupBtn.setText("Grup");
+    groupBtn.setTextColor(Color.parseColor("#e7e9f3"));
+    groupBtn.setBackgroundColor(Color.parseColor("#1e2130"));
+    groupBtn.setOnClickListener(v -> openGroupPanel());
+    top.addView(groupBtn, btnLp);
+
+    Button reload = new Button(this);
+    reload.setAllCaps(false);
+    reload.setText("Reload");
+    reload.setTextColor(Color.parseColor("#e7e9f3"));
+    reload.setBackgroundColor(Color.parseColor("#1e2130"));
+    reload.setOnClickListener(v -> {
+      if (web != null) web.reload();
+    });
+    top.addView(reload, btnLp);
 
     TextView spacer = new TextView(this);
     top.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
@@ -198,19 +256,22 @@ public class MainActivity extends Activity {
     updateBtn.setOnClickListener(v -> promptUpdate());
     LinearLayout.LayoutParams updateLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
-    updateLp.rightMargin = dp(6);
+    updateLp.rightMargin = dp(4);
     top.addView(updateBtn, updateLp);
 
-    Button reload = new Button(this);
-    reload.setAllCaps(false);
-    reload.setText("Reload");
-    reload.setTextColor(Color.parseColor("#e7e9f3"));
-    reload.setBackgroundColor(Color.parseColor("#1e2130"));
-    reload.setOnClickListener(v -> {
-      if (web != null) web.reload();
-    });
-    top.addView(reload, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
-    root.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+    topScroll.addView(top, new HorizontalScrollView.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    root.addView(topScroll, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+
+    taskStatus = new TextView(this);
+    taskStatus.setTextSize(12);
+    taskStatus.setTextColor(Color.parseColor("#c9d1ff"));
+    taskStatus.setBackgroundColor(Color.parseColor("#1e2130"));
+    taskStatus.setPadding(dp(10), dp(5), dp(10), dp(5));
+    taskStatus.setVisibility(View.GONE);
+    root.addView(taskStatus, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
     FrameLayout holder = new FrameLayout(this);
     web = new WebView(this);
@@ -239,6 +300,11 @@ public class MainActivity extends Activity {
       public void onPageFinished(WebView v, String url) {
         v.evaluateJavascript(HOOK_JS, null);
         restoreLocalStorageOnce();
+        if (automating) {
+          firePageLoad();
+        } else {
+          scheduleScan(v, url);
+        }
       }
     });
     web.setWebChromeClient(new WebChromeClient() {
@@ -289,7 +355,12 @@ public class MainActivity extends Activity {
     root.addView(holder, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-    setContentView(root);
+    FrameLayout screen = new FrameLayout(this);
+    screen.addView(root, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    buildGroupPanel(screen);
+    setContentView(screen);
+    updateNotifBadge();
   }
 
   private int dp(int v) {
@@ -740,6 +811,752 @@ public class MainActivity extends Activity {
     }
   }
 
+  /* ---------- Single-WebView automation plumbing ---------- */
+
+  private static boolean isMuseUrl(String url) {
+    if (url == null) return false;
+    String host = lower(Uri.parse(url).getHost());
+    return host.equals("muse.ai") || host.endsWith(".muse.ai");
+  }
+
+  private void updateNotifBadge() {
+    if (notifBtn == null || notifStore == null) return;
+    int n = notifStore.total();
+    notifBtn.setText(n > 0 ? "Notif (" + n + ")" : "Notif");
+  }
+
+  private void setTaskStatus(boolean show, String msg) {
+    if (taskStatus == null) return;
+    taskStatus.setVisibility(show ? View.VISIBLE : View.GONE);
+    if (msg != null) taskStatus.setText(msg);
+  }
+
+  private void beginAutomation(String msg) {
+    automating = true;
+    accountBtn.setEnabled(false);
+    notifBtn.setEnabled(false);
+    groupBtn.setEnabled(false);
+    setTaskStatus(true, msg == null ? "" : msg);
+  }
+
+  private void awaitPageLoad(final Runnable r) {
+    afterPageLoad = r;
+    final int tok = ++loadToken;
+    ui.postDelayed(() -> {
+      if (tok == loadToken && afterPageLoad == r) {
+        afterPageLoad = null;
+        r.run();
+      }
+    }, 25000);
+  }
+
+  private void firePageLoad() {
+    ++loadToken;
+    final Runnable r = afterPageLoad;
+    afterPageLoad = null;
+    if (r != null) ui.postDelayed(r, 800);
+  }
+
+  private void activateSession(int id) {
+    activeId = id;
+    prefs.edit().putInt("active", id).apply();
+    restoreCookies(id);
+    pendingLs = prefs.getString("ls_" + id, null);
+    updateAccountLabel();
+  }
+
+  private void finishAutomation(final int backId, final String backUrl, final String message) {
+    activateSession(backId);
+    awaitPageLoad(() -> {
+      automating = false;
+      accountBtn.setEnabled(true);
+      notifBtn.setEnabled(true);
+      groupBtn.setEnabled(true);
+      setTaskStatus(false, "");
+      updateNotifBadge();
+      if (message != null && !message.isEmpty()) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+      }
+    });
+    web.loadUrl(backUrl == null || backUrl.isEmpty() ? HOME : backUrl);
+  }
+
+  /* ---------- Unified notifications ---------- */
+
+  private void scheduleScan(WebView v, String url) {
+    if (!isMuseUrl(url)) return;
+    final int tok = ++scanToken;
+    ui.postDelayed(() -> {
+      if (tok == scanToken && !automating && web != null) scanPage(0, false, null);
+    }, 1100);
+  }
+
+  private void scanPage(final int depth, final boolean autoBell, final Runnable done) {
+    if (web == null) {
+      if (done != null) done.run();
+      return;
+    }
+    web.evaluateJavascript(Scripts.scan(autoBell), value -> {
+      boolean navigated = false;
+      boolean navigatedLater = false;
+      try {
+        if (value != null && !"null".equals(value)) {
+          JSONObject res = new JSONObject(value);
+          JSONArray items = res.optJSONArray("items");
+          if (items != null && items.length() > 0) {
+            JSONArray clean = new JSONArray();
+            for (int i = 0; i < items.length(); i++) {
+              JSONObject it = items.optJSONObject(i);
+              if (it == null) continue;
+              JSONObject o = new JSONObject();
+              o.put("title", it.optString("title", "").trim());
+              o.put("label", it.optString("label", "").trim());
+              String u = it.optString("url", "");
+              if (u.isEmpty() || !isMuseUrl(u)) u = "https://muse.ai/";
+              o.put("url", u);
+              o.put("ts", System.currentTimeMillis());
+              clean.put(o);
+            }
+            if (clean.length() > 0) {
+              notifStore.replace(activeId, clean);
+              updateNotifBadge();
+            }
+          } else if (autoBell && depth < 1) {
+            String href = res.optString("bellHref", "");
+            String abs = "";
+            if (href.startsWith("/") && !href.startsWith("//")) {
+              abs = "https://muse.ai" + href;
+            } else if (href.startsWith("https://muse.ai/")) {
+              abs = href;
+            }
+            if (!abs.isEmpty()) {
+              navigated = true;
+              awaitPageLoad(() -> ui.postDelayed(
+                  () -> scanPage(depth + 1, true, done), 900));
+              web.loadUrl(abs);
+            } else if (res.optBoolean("clickedBell", false)) {
+              navigated = true;
+              navigatedLater = true;
+              ui.postDelayed(() -> scanPage(depth + 1, true, done), 1600);
+            }
+          }
+        }
+      } catch (Exception ignored) {
+      }
+      if (!navigated && !navigatedLater && done != null) done.run();
+    });
+  }
+
+  private void showNotifCenter() {
+    if (automating) {
+      Toast.makeText(this, "Tunggu proses selesai", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    LinearLayout box = new LinearLayout(this);
+    box.setOrientation(LinearLayout.VERTICAL);
+    int pad = dp(16);
+    box.setPadding(pad, dp(8), pad, dp(4));
+
+    ScrollView sv = new ScrollView(this);
+    LinearLayout list = new LinearLayout(this);
+    list.setOrientation(LinearLayout.VERTICAL);
+    int total = 0;
+    for (int i = 0; i < accounts.length(); i++) {
+      JSONObject a = accounts.optJSONObject(i);
+      if (a == null) continue;
+      int id = a.optInt("id");
+      JSONArray items = notifStore.list(id);
+      if (items.length() == 0) continue;
+      total += items.length();
+      TextView head = new TextView(this);
+      head.setText(mentionLabel(a) + " — " + a.optString("name", "Akun"));
+      head.setTextColor(Color.parseColor("#c9d1ff"));
+      head.setTextSize(13);
+      head.setPadding(0, dp(8), 0, dp(2));
+      list.addView(head);
+      for (int j = 0; j < items.length(); j++) {
+        JSONObject it = items.optJSONObject(j);
+        if (it == null) continue;
+        TextView row = new TextView(this);
+        row.setText("• " + it.optString("title", "Permintaan akses"));
+        row.setTextColor(Color.parseColor("#e7e9f3"));
+        row.setTextSize(13);
+        row.setPadding(dp(8), dp(4), 0, dp(4));
+        list.addView(row);
+      }
+    }
+    if (total == 0) {
+      TextView empty = new TextView(this);
+      empty.setText("Belum ada permintaan persetujuan. Tekan \"Cek semua akun\" untuk memindai tiap akun.");
+      empty.setTextColor(Color.parseColor("#9aa4c7"));
+      empty.setTextSize(13);
+      empty.setPadding(0, dp(8), 0, dp(8));
+      list.addView(empty);
+    }
+    sv.addView(list, new ScrollView.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    box.addView(sv, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(280)));
+
+    final AlertDialog[] ref = new AlertDialog[1];
+    LinearLayout actions = new LinearLayout(this);
+    actions.setOrientation(LinearLayout.HORIZONTAL);
+    actions.setPadding(0, dp(8), 0, 0);
+    LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(0, dp(42), 1f);
+    al.rightMargin = dp(4);
+
+    Button approveAll = new Button(this);
+    approveAll.setAllCaps(false);
+    approveAll.setText("Setujui semua");
+    approveAll.setTextSize(12);
+    approveAll.setOnClickListener(v -> {
+      if (ref[0] != null) ref[0].dismiss();
+      approveAllPending();
+    });
+    actions.addView(approveAll, al);
+
+    Button syncAll = new Button(this);
+    syncAll.setAllCaps(false);
+    syncAll.setText("Cek semua akun");
+    syncAll.setTextSize(12);
+    syncAll.setOnClickListener(v -> {
+      if (ref[0] != null) ref[0].dismiss();
+      syncAllNotifications();
+    });
+    actions.addView(syncAll, al);
+
+    Button clear = new Button(this);
+    clear.setAllCaps(false);
+    clear.setText("Bersihkan");
+    clear.setTextSize(12);
+    clear.setOnClickListener(v -> {
+      for (int i = 0; i < accounts.length(); i++) {
+        JSONObject a = accounts.optJSONObject(i);
+        if (a != null) notifStore.clearAccount(a.optInt("id"));
+      }
+      updateNotifBadge();
+      if (ref[0] != null) ref[0].dismiss();
+      Toast.makeText(this, "Daftar notif dibersihkan", Toast.LENGTH_SHORT).show();
+    });
+    actions.addView(clear, al);
+    box.addView(actions, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+    ref[0] = new AlertDialog.Builder(this)
+        .setTitle("Notifikasi — " + total + " tertunda")
+        .setView(box)
+        .setNegativeButton("Tutup", null)
+        .show();
+  }
+
+  private void approveAllPending() {
+    if (automating) return;
+    final List<Integer> targets = new ArrayList<>();
+    final List<String> urls = new ArrayList<>();
+    for (int i = 0; i < accounts.length(); i++) {
+      JSONObject a = accounts.optJSONObject(i);
+      if (a == null) continue;
+      int id = a.optInt("id");
+      JSONArray items = notifStore.list(id);
+      if (items.length() == 0) continue;
+      String url = "";
+      for (int j = 0; j < items.length(); j++) {
+        JSONObject it = items.optJSONObject(j);
+        if (it == null) continue;
+        String u = it.optString("url", "");
+        if (isMuseUrl(u)) {
+          url = u;
+          break;
+        }
+      }
+      targets.add(id);
+      urls.add(url);
+    }
+    if (targets.isEmpty()) {
+      Toast.makeText(this, "Tidak ada permintaan tertunda", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    final int backId = activeId;
+    final String backUrl = web.getUrl() == null ? HOME : web.getUrl();
+    beginAutomation("Menyetujui 0/" + targets.size() + " akun...");
+    saveState(backId, () -> runApprove(targets, urls, 0, backId, backUrl, new int[]{0}));
+  }
+
+  private void runApprove(final List<Integer> targets, final List<String> urls, final int index,
+                          final int backId, final String backUrl, final int[] approved) {
+    if (index >= targets.size()) {
+      String msg = approved[0] > 0
+          ? "Selesai: " + approved[0] + " akun disetujui"
+          : "Tidak ada tombol persetujuan yang ditemukan";
+      finishAutomation(backId, backUrl, msg);
+      return;
+    }
+    final int id = targets.get(index);
+    JSONObject acc = findAccount(id);
+    setTaskStatus(true, "Menyetujui " + mentionLabel(acc) + " (" + (index + 1) + "/" + targets.size() + ")");
+    activateSession(id);
+    String url = urls.get(index);
+    if (url == null || url.isEmpty()) url = HOME;
+    awaitPageLoad(() -> ui.postDelayed(() -> {
+      if (web == null) {
+        runApprove(targets, urls, index + 1, backId, backUrl, approved);
+        return;
+      }
+      web.evaluateJavascript(Scripts.approve(), value -> ui.postDelayed(() -> {
+        int clicked = parseIntOrZero(value);
+        if (clicked > 0) {
+          notifStore.clearAccount(id);
+          updateNotifBadge();
+          approved[0]++;
+        }
+        saveCookies(id);
+        runApprove(targets, urls, index + 1, backId, backUrl, approved);
+      }, 1900));
+    }, 1200));
+    web.loadUrl(url);
+  }
+
+  private void syncAllNotifications() {
+    if (automating) return;
+    final List<Integer> ids = new ArrayList<>();
+    for (int i = 0; i < accounts.length(); i++) {
+      JSONObject a = accounts.optJSONObject(i);
+      if (a != null) ids.add(a.optInt("id"));
+    }
+    if (ids.isEmpty()) return;
+    final int backId = activeId;
+    final String backUrl = web.getUrl() == null ? HOME : web.getUrl();
+    beginAutomation("Cek notif 0/" + ids.size() + " akun...");
+    saveState(backId, () -> runSync(ids, 0, backId, backUrl));
+  }
+
+  private void runSync(final List<Integer> ids, final int index, final int backId, final String backUrl) {
+    if (index >= ids.size()) {
+      int n = notifStore.total();
+      finishAutomation(backId, backUrl,
+          n > 0 ? ("Selesai: " + n + " permintaan tertunda") : "Selesai: tidak ada permintaan tertunda");
+      return;
+    }
+    final int id = ids.get(index);
+    JSONObject acc = findAccount(id);
+    setTaskStatus(true, "Cek notif " + mentionLabel(acc) + " (" + (index + 1) + "/" + ids.size() + ")");
+    activateSession(id);
+    awaitPageLoad(() -> ui.postDelayed(
+        () -> scanPage(0, true, () -> {
+          saveCookies(id);
+          runSync(ids, index + 1, backId, backUrl);
+        }), 1200));
+    web.loadUrl(HOME);
+  }
+
+  /* ---------- Unified group chat ---------- */
+
+  private String mentionLabel(JSONObject acc) {
+    int id = acc == null ? 0 : acc.optInt("id", 0);
+    String name = acc == null ? "" : acc.optString("name", "");
+    String compact = name.replaceAll("[^A-Za-z0-9]", "").toLowerCase();
+    if (compact.isEmpty()) compact = "akun" + id;
+    return "@" + compact;
+  }
+
+  private void buildGroupPanel(FrameLayout screen) {
+    groupPanel = new LinearLayout(this);
+    groupPanel.setOrientation(LinearLayout.VERTICAL);
+    groupPanel.setBackgroundColor(Color.parseColor("#0f1016"));
+    groupPanel.setClickable(true);
+    groupPanel.setVisibility(View.GONE);
+
+    LinearLayout head = new LinearLayout(this);
+    head.setOrientation(LinearLayout.HORIZONTAL);
+    head.setGravity(Gravity.CENTER_VERTICAL);
+    head.setBackgroundColor(Color.parseColor("#171923"));
+    head.setPadding(dp(6), dp(4), dp(6), dp(4));
+
+    Button back = new Button(this);
+    back.setAllCaps(false);
+    back.setText("Kembali");
+    back.setTextColor(Color.parseColor("#e7e9f3"));
+    back.setBackgroundColor(Color.parseColor("#1e2130"));
+    back.setOnClickListener(v -> closeGroupPanel());
+    head.addView(back, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+
+    TextView title = new TextView(this);
+    title.setText("Grup");
+    title.setTextColor(Color.parseColor("#e7e9f3"));
+    title.setTextSize(16);
+    title.setPadding(dp(10), 0, 0, 0);
+    head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+    Button partBtn = new Button(this);
+    partBtn.setAllCaps(false);
+    partBtn.setText("Peserta");
+    partBtn.setTextColor(Color.parseColor("#0f1016"));
+    partBtn.setBackgroundColor(Color.parseColor("#6c8cff"));
+    partBtn.setOnClickListener(v -> showParticipantPicker());
+    head.addView(partBtn, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+    groupPanel.addView(head, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+
+    groupPartLabel = new TextView(this);
+    groupPartLabel.setTextColor(Color.parseColor("#9aa4c7"));
+    groupPartLabel.setTextSize(12);
+    groupPartLabel.setPadding(dp(10), dp(6), dp(10), dp(6));
+    groupPanel.addView(groupPartLabel, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+    groupScroll = new ScrollView(this);
+    groupMessages = new LinearLayout(this);
+    groupMessages.setOrientation(LinearLayout.VERTICAL);
+    groupMessages.setPadding(dp(8), dp(4), dp(8), dp(8));
+    groupScroll.addView(groupMessages, new ScrollView.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    groupPanel.addView(groupScroll, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+    groupStatus = new TextView(this);
+    groupStatus.setTextColor(Color.parseColor("#c9d1ff"));
+    groupStatus.setTextSize(12);
+    groupStatus.setPadding(dp(10), dp(4), dp(10), dp(4));
+    groupStatus.setVisibility(View.GONE);
+    groupPanel.addView(groupStatus, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+    LinearLayout inputRow = new LinearLayout(this);
+    inputRow.setOrientation(LinearLayout.HORIZONTAL);
+    inputRow.setGravity(Gravity.CENTER_VERTICAL);
+    inputRow.setBackgroundColor(Color.parseColor("#171923"));
+    inputRow.setPadding(dp(8), dp(6), dp(8), dp(6));
+
+    groupInput = new EditText(this);
+    groupInput.setHint("Pesan... @akun1 untuk pilih akun");
+    groupInput.setHintTextColor(Color.parseColor("#6f7899"));
+    groupInput.setTextColor(Color.parseColor("#e7e9f3"));
+    groupInput.setTextSize(14);
+    groupInput.setMaxLines(4);
+    groupInput.setInputType(InputType.TYPE_CLASS_TEXT
+        | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+    inputRow.addView(groupInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+    groupSend = new Button(this);
+    groupSend.setAllCaps(false);
+    groupSend.setText("Kirim");
+    groupSend.setTextColor(Color.parseColor("#0f1016"));
+    groupSend.setBackgroundColor(Color.parseColor("#6c8cff"));
+    groupSend.setOnClickListener(v -> sendGroupMessage());
+    LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
+    sendLp.leftMargin = dp(6);
+    inputRow.addView(groupSend, sendLp);
+    groupPanel.addView(inputRow, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+    screen.addView(groupPanel, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+  }
+
+  private void openGroupPanel() {
+    if (groupPanel == null) return;
+    groupPanel.setVisibility(View.VISIBLE);
+    refreshParticipantLabel();
+    renderGroupMessages();
+  }
+
+  private void closeGroupPanel() {
+    if (groupSending) {
+      Toast.makeText(this, "Tunggu balasan grup selesai", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    if (groupPanel != null) groupPanel.setVisibility(View.GONE);
+  }
+
+  private List<Integer> getParticipantIds() {
+    List<Integer> ids = new ArrayList<>();
+    String raw = prefs.getString("group_parts", null);
+    if (raw == null) {
+      for (int i = 0; i < accounts.length(); i++) {
+        JSONObject a = accounts.optJSONObject(i);
+        if (a != null) ids.add(a.optInt("id"));
+      }
+      return ids;
+    }
+    try {
+      JSONArray arr = new JSONArray(raw);
+      for (int i = 0; i < accounts.length(); i++) {
+        JSONObject a = accounts.optJSONObject(i);
+        if (a == null) continue;
+        int id = a.optInt("id");
+        for (int j = 0; j < arr.length(); j++) {
+          if (arr.optInt(j) == id) {
+            ids.add(id);
+            break;
+          }
+        }
+      }
+    } catch (Exception ignored) {
+    }
+    return ids;
+  }
+
+  private void refreshParticipantLabel() {
+    if (groupPartLabel == null) return;
+    List<Integer> ids = getParticipantIds();
+    StringBuilder sb = new StringBuilder("Peserta: ");
+    if (ids.isEmpty()) {
+      sb.append("(belum ada)");
+    } else {
+      for (int i = 0; i < ids.size(); i++) {
+        JSONObject a = findAccount(ids.get(i));
+        if (i > 0) sb.append(' ');
+        sb.append(mentionLabel(a));
+      }
+    }
+    groupPartLabel.setText(sb.toString());
+  }
+
+  private void showParticipantPicker() {
+    final List<Integer> ids = new ArrayList<>();
+    List<String> names = new ArrayList<>();
+    for (int i = 0; i < accounts.length(); i++) {
+      JSONObject a = accounts.optJSONObject(i);
+      if (a == null) continue;
+      ids.add(a.optInt("id"));
+      names.add(mentionLabel(a) + " — " + a.optString("name", "Akun"));
+    }
+    if (ids.isEmpty()) return;
+    List<Integer> current = getParticipantIds();
+    boolean[] checked = new boolean[ids.size()];
+    for (int i = 0; i < ids.size(); i++) checked[i] = current.contains(ids.get(i));
+    new AlertDialog.Builder(this)
+        .setTitle("Peserta grup")
+        .setMultiChoiceItems(names.toArray(new String[0]), checked,
+            (d, which, isChecked) -> checked[which] = isChecked)
+        .setPositiveButton("Simpan", (d, w) -> {
+          JSONArray arr = new JSONArray();
+          for (int i = 0; i < ids.size(); i++) {
+            if (checked[i]) arr.put(ids.get(i));
+          }
+          if (arr.length() == 0) {
+            Toast.makeText(this, "Pilih minimal satu akun", Toast.LENGTH_SHORT).show();
+            return;
+          }
+          prefs.edit().putString("group_parts", arr.toString()).apply();
+          refreshParticipantLabel();
+        })
+        .setNegativeButton("Batal", null)
+        .show();
+  }
+
+  private JSONArray loadGroupMessages() {
+    try {
+      return new JSONArray(prefs.getString("group_msgs", "[]"));
+    } catch (Exception e) {
+      return new JSONArray();
+    }
+  }
+
+  private void renderGroupMessages() {
+    if (groupMessages == null) return;
+    groupMessages.removeAllViews();
+    JSONArray arr = loadGroupMessages();
+    for (int i = 0; i < arr.length(); i++) {
+      JSONObject m = arr.optJSONObject(i);
+      if (m == null) continue;
+      groupMessages.addView(groupMessageView(m));
+    }
+    scrollGroupToBottom();
+  }
+
+  private TextView groupMessageView(JSONObject m) {
+    boolean me = "me".equals(m.optString("who", ""));
+    String label;
+    if (me) {
+      label = "Saya";
+    } else {
+      JSONObject a = findAccount(m.optInt("id"));
+      label = a != null ? mentionLabel(a) : "@akun" + m.optInt("id");
+    }
+    TextView tv = new TextView(this);
+    tv.setText(label + "\n" + m.optString("text", ""));
+    tv.setTextSize(14);
+    tv.setTextColor(Color.parseColor("#e7e9f3"));
+    tv.setTextIsSelectable(true);
+    tv.setPadding(dp(10), dp(8), dp(10), dp(8));
+    tv.setBackgroundColor(Color.parseColor(me ? "#24304a" : "#1e2130"));
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    lp.bottomMargin = dp(6);
+    tv.setLayoutParams(lp);
+    return tv;
+  }
+
+  private void appendGroupMessage(String who, int accountId, String text) {
+    JSONArray arr = loadGroupMessages();
+    JSONObject saved = null;
+    try {
+      JSONObject m = new JSONObject();
+      m.put("who", who);
+      m.put("id", accountId);
+      m.put("text", text == null ? "" : text);
+      m.put("ts", System.currentTimeMillis());
+      arr.put(m);
+      if (arr.length() > 100) {
+        JSONArray cut = new JSONArray();
+        for (int i = arr.length() - 100; i < arr.length(); i++) cut.put(arr.opt(i));
+        arr = cut;
+      }
+      prefs.edit().putString("group_msgs", arr.toString()).apply();
+      saved = m;
+    } catch (Exception ignored) {
+    }
+    if (groupMessages != null && saved != null) {
+      groupMessages.addView(groupMessageView(saved));
+      scrollGroupToBottom();
+    }
+  }
+
+  private void scrollGroupToBottom() {
+    if (groupScroll == null) return;
+    groupScroll.post(() -> groupScroll.fullScroll(View.FOCUS_DOWN));
+  }
+
+  private void setGroupStatus(String msg) {
+    if (groupStatus == null) return;
+    if (msg == null || msg.isEmpty()) {
+      groupStatus.setVisibility(View.GONE);
+    } else {
+      groupStatus.setVisibility(View.VISIBLE);
+      groupStatus.setText(msg);
+    }
+  }
+
+  private void sendGroupMessage() {
+    if (groupSending || automating) {
+      Toast.makeText(this, "Tunggu proses selesai", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    String raw = groupInput.getText().toString().trim();
+    if (raw.isEmpty()) return;
+    List<Integer> participants = getParticipantIds();
+    if (participants.isEmpty()) {
+      Toast.makeText(this, "Pilih peserta dulu", Toast.LENGTH_SHORT).show();
+      return;
+    }
+
+    // Mentions override the participant selection; tokens are stripped before
+    // the text is sent so each account gets the plain message.
+    List<Integer> mentioned = new ArrayList<>();
+    String outgoing = raw;
+    for (int i = 0; i < accounts.length(); i++) {
+      JSONObject a = accounts.optJSONObject(i);
+      if (a == null) continue;
+      String token = mentionLabel(a);
+      Pattern p = Pattern.compile("(?i)(?<![A-Za-z0-9_@])" + Pattern.quote(token) + "(?![A-Za-z0-9_])");
+      Matcher m = p.matcher(outgoing);
+      if (m.find()) {
+        if (!mentioned.contains(a.optInt("id"))) mentioned.add(a.optInt("id"));
+        outgoing = m.replaceAll(" ");
+      }
+    }
+    outgoing = outgoing.replaceAll("\\s+", " ").trim();
+    if (outgoing.isEmpty()) outgoing = raw;
+
+    final List<Integer> targets = new ArrayList<>();
+    if (!mentioned.isEmpty()) {
+      for (int i = 0; i < accounts.length(); i++) {
+        JSONObject a = accounts.optJSONObject(i);
+        if (a != null && mentioned.contains(a.optInt("id"))) targets.add(a.optInt("id"));
+      }
+    } else {
+      targets.addAll(participants);
+    }
+    if (targets.isEmpty()) return;
+
+    appendGroupMessage("me", 0, raw);
+    groupInput.setText("");
+    groupSend.setEnabled(false);
+    groupSending = true;
+
+    final int backId = activeId;
+    final String backUrl = web.getUrl() == null ? HOME : web.getUrl();
+    final String outText = outgoing;
+    beginAutomation("Grup: menyiapkan...");
+    requestGroupStart(targets, outText, backId, backUrl);
+  }
+
+  private void requestGroupStart(final List<Integer> targets, final String text,
+                                 final int backId, final String backUrl) {
+    saveState(backId, () -> runGroupSend(targets, 0, text, backId, backUrl));
+  }
+
+  private void runGroupSend(final List<Integer> targets, final int index, final String text,
+                            final int backId, final String backUrl) {
+    if (index >= targets.size()) {
+      groupSending = false;
+      groupSend.setEnabled(true);
+      setGroupStatus("");
+      finishAutomation(backId, backUrl, "Grup selesai");
+      return;
+    }
+    final int id = targets.get(index);
+    setGroupStatus("Mengirim ke " + mentionLabel(findAccount(id))
+        + " (" + (index + 1) + "/" + targets.size() + ")...");
+    activateSession(id);
+    awaitPageLoad(() -> ui.postDelayed(() -> {
+      if (web == null) {
+        appendGroupMessage("acc", id, "(WebView tidak siap)");
+        runGroupSend(targets, index + 1, text, backId, backUrl);
+        return;
+      }
+      web.evaluateJavascript(Scripts.send(text), value -> {
+        boolean ok = false;
+        try {
+          ok = new JSONObject(value).optBoolean("ok", false);
+        } catch (Exception ignored) {
+        }
+        if (!ok) {
+          appendGroupMessage("acc", id, "(gagal mengirim pesan)");
+          runGroupSend(targets, index + 1, text, backId, backUrl);
+          return;
+        }
+        pollGroupReply(id, text, 0, "", () -> runGroupSend(targets, index + 1, text, backId, backUrl));
+      });
+    }, 1500));
+    web.loadUrl(HOME);
+  }
+
+  private void pollGroupReply(final int id, final String userText, final int attempt,
+                              final String last, final Runnable done) {
+    if (web == null || attempt > 110) {
+      String out = last.isEmpty() ? "(tidak ada balasan)" : last;
+      appendGroupMessage("acc", id, out);
+      if (web != null) saveCookies(id);
+      done.run();
+      return;
+    }
+    web.evaluateJavascript(Scripts.poll(userText), value -> {
+      boolean finished = false;
+      String reply = last;
+      try {
+        JSONObject o = new JSONObject(value);
+        String t = o.optString("text", "");
+        if (!t.isEmpty()) reply = t;
+        finished = o.optBoolean("done", false);
+      } catch (Exception ignored) {
+      }
+      if (finished) {
+        appendGroupMessage("acc", id, reply);
+        saveCookies(id);
+        done.run();
+        return;
+      }
+      final String fLast = reply;
+      ui.postDelayed(() -> pollGroupReply(id, userText, attempt + 1, fLast, done), 800);
+    });
+  }
+
   /* ---------- Accounts ---------- */
 
   private void loadAccounts() {
@@ -782,6 +1599,10 @@ public class MainActivity extends Activity {
   }
 
   private void showAccounts() {
+    if (automating) {
+      Toast.makeText(this, "Tunggu proses selesai", Toast.LENGTH_SHORT).show();
+      return;
+    }
     List<String> names = new ArrayList<>();
     final List<Integer> ids = new ArrayList<>();
     for (int i = 0; i < accounts.length(); i++) {
@@ -847,6 +1668,8 @@ public class MainActivity extends Activity {
           accounts = left;
           saveAccounts();
           prefs.edit().remove("cookies_" + removeId).remove("ls_" + removeId).apply();
+          notifStore.clearAccount(removeId);
+          updateNotifBadge();
           JSONObject first = accounts.optJSONObject(0);
           activeId = first == null ? 1 : first.optInt("id", 1);
           prefs.edit().putInt("active", activeId).apply();
@@ -860,6 +1683,7 @@ public class MainActivity extends Activity {
   }
 
   private void switchTo(int id) {
+    if (automating) return;
     saveState(activeId, () -> {
       activeId = id;
       prefs.edit().putInt("active", activeId).apply();
@@ -947,6 +1771,15 @@ public class MainActivity extends Activity {
 
   @Override
   public boolean onKeyDown(int keyCode, KeyEvent event) {
+    if (keyCode == KeyEvent.KEYCODE_BACK && groupPanel != null
+        && groupPanel.getVisibility() == View.VISIBLE) {
+      if (!groupSending) {
+        closeGroupPanel();
+        return true;
+      }
+      Toast.makeText(this, "Tunggu balasan grup selesai", Toast.LENGTH_SHORT).show();
+      return true;
+    }
     if (keyCode == KeyEvent.KEYCODE_BACK && web != null && web.canGoBack()) {
       web.goBack();
       return true;

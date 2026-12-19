@@ -19,6 +19,18 @@ many accounts, each with its own `hatch_sess` cookie.
   for popups. `<a target="_blank">` links fall back to a throwaway WebView that
   is destroyed 300 ms after its URL is read.
 - Returning from the native app reloads the page so the connector state shows up.
+- **Notifikasi gabungan**: setiap halaman muse dipindai lewat JS bridge; tombol
+  `Allow` / `Approve` / `Izinkan` / `Setujui` di dalam kartu request/notifikasi
+  dicatat per akun. Tombol **Notif** di bar atas membuka satu kotak masuk untuk
+  semua akun: **Setujui semua** menjalankan satu klik persetujuan di tiap akun
+  secara berurutan (satu WebView, sesi cookie diganti lalu dikembalikan), dan
+  **Cek semua akun** memindai halaman notifikasi tiap akun.
+- **Grup chat**: tombol **Grup** membuka satu percakapan untuk semua akun.
+  Pesan dikirim ke akun yang disebut (`@akun1`, `@akun2`, ...) atau ke semua
+  peserta bila tanpa mention. Tiap akun dijalankan berurutan di WebView yang
+  sama (kirim → tunggu balasan → kumpulkan), lalu semua balasan tampil dalam
+  satu thread dengan label akunnya. Pilihan peserta bisa diatur lewat tombol
+  **Peserta**.
 - **Auto-update**: on launch the app asks
   `api.github.com/repos/famgua-gif/Muse-multidesk-mobile/releases/latest` for the
   newest release and compares its tag with the installed `versionName`. When a
@@ -68,6 +80,9 @@ CI builds it too — every push to `main` uploads the APK as an artifact, and a
 
 ## Signing
 
-The release build is signed with the auto-generated debug keystore so the APK is
-directly installable. Android will show the usual "unknown developer" prompt on
-first install.
+Release builds are signed with the fixed key in `app/muse-release.keystore`
+(alias `muse`), so every CI build has the same signature and future updates
+install over the previous version. `v1.2.0` is the first release with this key:
+the older `v1.0.0` / `v1.1.0` builds were signed with the throwaway debug key,
+so uninstall the old app once before installing `v1.2.0`. After that, in-app
+updates work normally and Play Protect no longer sees a debug-signed APK.
