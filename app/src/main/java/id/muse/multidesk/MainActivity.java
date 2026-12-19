@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -28,6 +29,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -50,8 +52,10 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -113,6 +117,18 @@ public class MainActivity extends Activity {
 
   private String pendingLs;
   private WebView popup;
+  private MediaDownloader media;
+  private MediaIndex mediaIndex;
+  private FrameLayout downloadPanel;
+  private LinearLayout downloadList;
+  private LinearLayout downloadFilterRow;
+  private TextView downloadSummary;
+  private Button dlSelectedBtn;
+  private Button dlAllBtn;
+  private Button downloadBtn;
+  private int downloadFilter;
+  private boolean reopenDownloads;
+  private final Set<String> mediaChecked = new HashSet<>();
 
   private NotifStore notifStore;
   private Button notifBtn;
@@ -170,6 +186,7 @@ public class MainActivity extends Activity {
     super.onCreate(savedInstanceState);
     prefs = getSharedPreferences("muse_multidesk", MODE_PRIVATE);
     notifStore = new NotifStore(prefs);
+    mediaIndex = new MediaIndex(prefs);
     loadAccounts();
     activeId = prefs.getInt("active", 1);
     if (findAccount(activeId) == null) {
@@ -346,12 +363,12 @@ public class MainActivity extends Activity {
 
       @Override
       public void onPageStarted(WebView v, String url, Bitmap favicon) {
-        v.evaluateJavascript(HOOK_JS, null);
+        v.evaluateJavascript(HOOK_JS + ";" + Scripts.media(), null);
       }
 
       @Override
       public void onPageFinished(WebView v, String url) {
-        v.evaluateJavascript(HOOK_JS, null);
+        v.evaluateJavascript(HOOK_JS + ";" + Scripts.media(), null);
         restoreLocalStorageOnce();
         if (automating) {
           firePageLoad();
@@ -370,6 +387,23 @@ public class MainActivity extends Activity {
       @Override
       public boolean onCreateWindow(WebView v, boolean isDialog, boolean isUserGesture, Message msg) {
         return openTempPopup(msg);
+      }
+    });
+
+    // Attachment links (Content-Disposition, blob previews) land here instead of
+    // being dropped by the WebView.
+    web.setDownloadListener((url, ua, contentDisposition, mime, len) ->
+        handleMediaRequest(url, contentDisposition, mime));
+
+    media = new MediaDownloader(this, ui, new MediaDownloader.Host() {
+      @Override
+      public String pageUrl() {
+        return web == null ? HOME : web.getUrl();
+      }
+
+      @Override
+      public String userAgent() {
+        return web == null ? null : web.getSettings().getUserAgentString();
       }
     });
 
@@ -422,6 +456,8 @@ public class MainActivity extends Activity {
     notifBtn.setOnClickListener(v -> openNotifPanel());
     groupBtn = pillButton("Grup", false, 12);
     groupBtn.setOnClickListener(v -> openGroupPanel());
+    downloadBtn = pillButton("Unduh", false, 12);
+    downloadBtn.setOnClickListener(v -> openDownloadPanel());
     Button navReload = pillButton("Muat", false, 12);
     navReload.setOnClickListener(v -> {
       if (web != null) web.reload();
@@ -433,6 +469,7 @@ public class MainActivity extends Activity {
     nav.addView(accountBtn, new LinearLayout.LayoutParams(nlp));
     nav.addView(notifBtn, new LinearLayout.LayoutParams(nlp));
     nav.addView(groupBtn, new LinearLayout.LayoutParams(nlp));
+    nav.addView(downloadBtn, new LinearLayout.LayoutParams(nlp));
     nav.addView(navReload, new LinearLayout.LayoutParams(nlp));
     root.addView(nav, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -443,6 +480,7 @@ public class MainActivity extends Activity {
     buildAccountPanel(screen);
     buildNotifPanel(screen);
     buildGroupPanel(screen);
+    buildDownloadPanel(screen);
     setContentView(screen);
     updateNotifBadge();
     updateAccountLabel();
@@ -811,6 +849,508 @@ public class MainActivity extends Activity {
       if (url == null) return;
       ui.post(() -> routePopup(Uri.parse(url)));
     }
+
+    @JavascriptInterface
+    public void mediaOffer(String json) {
+      ui.post(() -> showMediaDialog(parseItems(json)));
+    }
+
+    @JavascriptInterface
+    public String mediaBegin(String name, String mime) {
+      return media == null ? "" : media.begin(name, mime);
+    }
+
+    @JavascriptInterface
+    public boolean mediaChunk(String token, String data) {
+      return media != null && media.chunk(token, data);
+    }
+
+    @JavascriptInterface
+    public boolean mediaEnd(String token) {
+      return media != null && media.end(token);
+    }
+
+    @JavascriptInterface
+    public void mediaAbort(String token) {
+      if (media != null) media.abort(token);
+    }
+  }
+
+  /* ---------- Media downloads ---------- */
+
+  private static JSONArray parseItems(String json) {
+    try {
+      return new JSONArray(json == null ? "[]" : json);
+    } catch (Exception e) {
+      return new JSONArray();
+    }
+  }
+
+  // The "Unduh" nav button lists every photo/video the page currently holds.
+  private void openMediaPicker() {
+    if (web == null) return;
+    web.evaluateJavascript(Scripts.mediaScan(), value -> {
+      JSONArray items;
+      try {
+        items = new JSONArray(value == null ? "[]" : value);
+      } catch (Exception e) {
+        items = new JSONArray();
+      }
+      showMediaDialog(items);
+    });
+  }
+
+  private void showMediaDialog(JSONArray items) {
+    if (items == null || items.length() == 0) {
+      Toast.makeText(this, "Tidak ada foto atau video di halaman ini", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    int n = Math.min(items.length(), 60);
+    final String[] labels = new String[n];
+    for (int i = 0; i < n; i++) labels[i] = mediaLabel(items.optJSONObject(i));
+    new AlertDialog.Builder(this)
+        .setTitle("Unduh media")
+        .setItems(labels, (d, which) -> startMedia(items.optJSONObject(which)))
+        .setNegativeButton("Batal", null)
+        .show();
+  }
+
+  private static String mediaLabel(JSONObject o) {
+    if (o == null) return "Media";
+    boolean video = "video".equalsIgnoreCase(o.optString("kind", "image"));
+    StringBuilder sb = new StringBuilder(video ? "Video" : "Foto");
+    int w = o.optInt("w", 0);
+    int h = o.optInt("h", 0);
+    if (w > 0 && h > 0) sb.append(' ').append(w).append('x').append(h);
+    String name = o.optString("name", "");
+    if (!name.isEmpty()) sb.append(" - ").append(name);
+    return sb.toString();
+  }
+
+  private void startMedia(JSONObject o) {
+    if (o == null) return;
+    String url = o.optString("url", "");
+    if (url.isEmpty()) return;
+    String kind = o.optString("kind", "image");
+    String name = o.optString("name", "");
+    String scheme = lower(Uri.parse(url).getScheme());
+    if (scheme.equals("http") || scheme.equals("https")) {
+      if (media != null) media.startHttp(url, kind, name, null);
+    } else if (scheme.equals("blob") || scheme.equals("data")) {
+      grabInPage(url, name, kind);
+    } else {
+      Toast.makeText(this, "Media ini tidak bisa diunduh", Toast.LENGTH_SHORT).show();
+    }
+  }
+
+  // blob:/data: only exist inside the page; the injected script reads the bytes
+  // and pushes them to MediaDownloader in chunks.
+  private void grabInPage(String url, String name, String kind) {
+    if (web == null) return;
+    web.evaluateJavascript("window.__museGrab&&window.__museGrab("
+        + JSONObject.quote(url) + ","
+        + JSONObject.quote(name == null ? "" : name) + ","
+        + JSONObject.quote(kind == null ? "" : kind) + ")", null);
+  }
+
+  private void handleMediaRequest(String url, String contentDisposition, String mime) {
+    if (url == null || url.isEmpty()) return;
+    String kind = mime != null && lower(mime).startsWith("video/") ? "video" : "image";
+    String name = MediaDownloader.nameFromDisposition(contentDisposition);
+    String scheme = lower(Uri.parse(url).getScheme());
+    if (scheme.equals("http") || scheme.equals("https")) {
+      if (media != null) media.startHttp(url, kind, name, null);
+    } else if (scheme.equals("blob") || scheme.equals("data")) {
+      grabInPage(url, name, kind);
+    }
+  }
+
+  /* ---------- Download center: media from every account ---------- */
+
+  private static final class MediaEntry {
+    final int accountId;
+    final JSONObject item;
+
+    MediaEntry(int accountId, JSONObject item) {
+      this.accountId = accountId;
+      this.item = item;
+    }
+  }
+
+  private static String mediaKey(int accountId, String url) {
+    return accountId + "|" + url;
+  }
+
+  private void buildDownloadPanel(FrameLayout screen) {
+    downloadPanel = overlayPanel();
+    LinearLayout wrap = new LinearLayout(this);
+    wrap.setOrientation(LinearLayout.VERTICAL);
+    wrap.setBackgroundColor(C_BG);
+    wrap.addView(panelHeader("Unduhan", "Scan akun", v -> {
+      hidePanels();
+      syncAllMedia();
+    }), new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+    downloadSummary = label("", C_TEXT, 13, false);
+    downloadSummary.setBackground(bgStroke(C_PANEL, 12, C_LINE, 1));
+    downloadSummary.setPadding(dp(12), dp(10), dp(12), dp(10));
+    LinearLayout.LayoutParams sumLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    sumLp.setMargins(dp(12), dp(12), dp(12), dp(8));
+    wrap.addView(downloadSummary, sumLp);
+
+    HorizontalScrollView filterScroll = new HorizontalScrollView(this);
+    filterScroll.setHorizontalScrollBarEnabled(false);
+    filterScroll.setPadding(dp(12), 0, dp(12), dp(6));
+    downloadFilterRow = new LinearLayout(this);
+    downloadFilterRow.setOrientation(LinearLayout.HORIZONTAL);
+    downloadFilterRow.setGravity(Gravity.CENTER_VERTICAL);
+    filterScroll.addView(downloadFilterRow, new HorizontalScrollView.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    wrap.addView(filterScroll, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+    ScrollView sv = new ScrollView(this);
+    downloadList = new LinearLayout(this);
+    downloadList.setOrientation(LinearLayout.VERTICAL);
+    downloadList.setPadding(dp(12), dp(4), dp(12), dp(12));
+    sv.addView(downloadList, new ScrollView.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    wrap.addView(sv, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+    LinearLayout actions = new LinearLayout(this);
+    actions.setOrientation(LinearLayout.VERTICAL);
+    actions.setBackgroundColor(C_PANEL);
+    actions.setPadding(dp(12), dp(10), dp(12), dp(12));
+
+    dlSelectedBtn = pillButton("Download dipilih", true, 13);
+    dlSelectedBtn.setOnClickListener(v -> downloadSelected());
+    actions.addView(dlSelectedBtn, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+
+    LinearLayout second = new LinearLayout(this);
+    second.setOrientation(LinearLayout.HORIZONTAL);
+    LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    rowLp.topMargin = dp(8);
+
+    dlAllBtn = pillButton("Download semua", false, 12);
+    dlAllBtn.setOnClickListener(v -> downloadAllInFilter());
+    second.addView(dlAllBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
+
+    Button pageBtn = pillButton("Halaman ini", false, 12);
+    pageBtn.setOnClickListener(v -> openMediaPicker());
+    LinearLayout.LayoutParams halfLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+    halfLp.leftMargin = dp(8);
+    second.addView(pageBtn, halfLp);
+    actions.addView(second, rowLp);
+
+    wrap.addView(actions, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    downloadPanel.addView(wrap, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    screen.addView(downloadPanel, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+  }
+
+  private void openDownloadPanel() {
+    if (automating) {
+      Toast.makeText(this, "Tunggu proses selesai", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    hidePanels();
+    if (downloadFilter != 0 && findAccount(downloadFilter) == null) downloadFilter = 0;
+    refreshDownloadPanel();
+    downloadPanel.setVisibility(View.VISIBLE);
+  }
+
+  private Button filterChip(String text, boolean active, int accountId) {
+    Button chip = pillButton(text, active, 12);
+    chip.setOnClickListener(v -> {
+      downloadFilter = accountId;
+      refreshDownloadPanel();
+    });
+    return chip;
+  }
+
+  private List<MediaEntry> filterEntries() {
+    List<MediaEntry> out = new ArrayList<>();
+    for (int i = 0; i < accounts.length(); i++) {
+      JSONObject a = accounts.optJSONObject(i);
+      if (a == null) continue;
+      int id = a.optInt("id");
+      if (downloadFilter != 0 && id != downloadFilter) continue;
+      JSONArray items = mediaIndex.list(id);
+      for (int j = 0; j < items.length(); j++) {
+        JSONObject o = items.optJSONObject(j);
+        if (o == null || o.optString("url", "").isEmpty()) continue;
+        out.add(new MediaEntry(id, o));
+      }
+    }
+    return out;
+  }
+
+  private void refreshDownloadPanel() {
+    if (downloadPanel == null) return;
+    if (downloadFilter != 0 && findAccount(downloadFilter) == null) downloadFilter = 0;
+
+    downloadFilterRow.removeAllViews();
+    LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+    chipLp.rightMargin = dp(6);
+    downloadFilterRow.addView(
+        filterChip("Semua (" + mediaIndex.total() + ")", downloadFilter == 0, 0), chipLp);
+    for (int i = 0; i < accounts.length(); i++) {
+      final JSONObject a = accounts.optJSONObject(i);
+      if (a == null) continue;
+      final int id = a.optInt("id");
+      String text = mentionLabel(a) + " (" + mediaIndex.list(id).length() + ")";
+      downloadFilterRow.addView(filterChip(text, downloadFilter == id, id), chipLp);
+    }
+
+    downloadList.removeAllViews();
+    List<MediaEntry> entries = filterEntries();
+    if (entries.isEmpty()) {
+      LinearLayout empty = new LinearLayout(this);
+      empty.setOrientation(LinearLayout.VERTICAL);
+      empty.setGravity(Gravity.CENTER);
+      empty.setPadding(dp(24), dp(48), dp(24), dp(24));
+      TextView t1 = label("Belum ada media", C_TEXT, 17, true);
+      t1.setGravity(Gravity.CENTER);
+      empty.addView(t1);
+      TextView t2 = label("Tekan \"Scan akun\" untuk menarik foto dan video dari semua akun muse. "
+          + "Bisa juga tekan lama media di halaman untuk mengunduh langsung.", C_MUTED, 13, false);
+      t2.setGravity(Gravity.CENTER);
+      t2.setLineSpacing(dp(3), 1f);
+      LinearLayout.LayoutParams t2Lp = new LinearLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+      t2Lp.topMargin = dp(6);
+      empty.addView(t2, t2Lp);
+      downloadList.addView(empty, new LinearLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    } else {
+      for (final MediaEntry e : entries) {
+        final JSONObject o = e.item;
+        final String url = o.optString("url", "");
+        final String key = mediaKey(e.accountId, url);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(bgStroke(C_PANEL, 12, C_LINE, 1));
+        row.setPadding(dp(8), dp(8), dp(10), dp(8));
+
+        final CheckBox cb = new CheckBox(this);
+        cb.setChecked(mediaChecked.contains(key));
+        cb.setButtonTintList(ColorStateList.valueOf(C_ACCENT));
+        cb.setOnCheckedChangeListener((b, checked) -> {
+          if (checked) mediaChecked.add(key);
+          else mediaChecked.remove(key);
+          updateDownloadButtons();
+        });
+        row.addView(cb, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView title = label(mediaLabel(o), C_TEXT, 13, false);
+        title.setMaxLines(1);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(title, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        JSONObject acc = findAccount(e.accountId);
+        String accName = acc == null ? "Akun " + e.accountId : acc.optString("name", "Akun " + e.accountId);
+        TextView sub = label("Akun: " + accName, C_MUTED, 11, false);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(3);
+        texts.addView(sub, subLp);
+        LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textsLp.leftMargin = dp(4);
+        row.addView(texts, textsLp);
+        row.setOnClickListener(v -> cb.toggle());
+
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.bottomMargin = dp(8);
+        downloadList.addView(row, rowLp);
+      }
+    }
+    updateDownloadButtons();
+  }
+
+  private void updateDownloadButtons() {
+    List<MediaEntry> entries = filterEntries();
+    if (downloadSummary != null) {
+      downloadSummary.setText(mediaIndex.total() + " media dari " + accounts.length()
+          + " akun · " + mediaChecked.size() + " dipilih · tampil " + entries.size());
+    }
+    if (dlSelectedBtn != null) {
+      int checked = mediaChecked.size();
+      dlSelectedBtn.setEnabled(checked > 0);
+      dlSelectedBtn.setText(checked > 0 ? "Download dipilih (" + checked + ")" : "Download dipilih");
+    }
+    if (dlAllBtn != null) {
+      dlAllBtn.setEnabled(!entries.isEmpty());
+      dlAllBtn.setText(entries.isEmpty() ? "Download semua" : "Download semua (" + entries.size() + ")");
+    }
+  }
+
+  private void downloadSelected() {
+    if (automating) {
+      Toast.makeText(this, "Tunggu proses selesai", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    List<MediaEntry> picks = new ArrayList<>();
+    for (int i = 0; i < accounts.length(); i++) {
+      JSONObject a = accounts.optJSONObject(i);
+      if (a == null) continue;
+      int id = a.optInt("id");
+      JSONArray items = mediaIndex.list(id);
+      for (int j = 0; j < items.length(); j++) {
+        JSONObject o = items.optJSONObject(j);
+        if (o == null) continue;
+        String url = o.optString("url", "");
+        if (!url.isEmpty() && mediaChecked.contains(mediaKey(id, url))) {
+          picks.add(new MediaEntry(id, o));
+        }
+      }
+    }
+    startBatch(picks);
+  }
+
+  private void downloadAllInFilter() {
+    if (automating) {
+      Toast.makeText(this, "Tunggu proses selesai", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    startBatch(filterEntries());
+  }
+
+  private void startBatch(List<MediaEntry> picks) {
+    if (picks == null || picks.isEmpty()) {
+      Toast.makeText(this, "Belum ada media untuk diunduh", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    int queued = 0;
+    for (MediaEntry e : picks) {
+      if (startIndexed(e.accountId, e.item)) queued++;
+    }
+    if (queued > 0) {
+      Toast.makeText(this, "Mengunduh " + queued + " media...", Toast.LENGTH_SHORT).show();
+    }
+  }
+
+  private boolean startIndexed(int accountId, JSONObject o) {
+    if (o == null) return false;
+    String url = o.optString("url", "");
+    if (url.isEmpty()) return false;
+    String kind = o.optString("kind", "image");
+    String name = o.optString("name", "");
+    String scheme = lower(Uri.parse(url).getScheme());
+    if (scheme.equals("http") || scheme.equals("https")) {
+      if (media == null) return false;
+      media.startHttp(url, kind, name, cookieForAccount(accountId, url));
+      return true;
+    }
+    if (scheme.equals("data")) {
+      grabInPage(url, name, kind);
+      return true;
+    }
+    if (scheme.equals("blob")) {
+      if (accountId != activeId) {
+        Toast.makeText(this, "Media sementara (blob) hanya bisa diunduh saat akunnya aktif",
+            Toast.LENGTH_SHORT).show();
+        return false;
+      }
+      grabInPage(url, name, kind);
+      return true;
+    }
+    Toast.makeText(this, "Media ini tidak bisa diunduh", Toast.LENGTH_SHORT).show();
+    return false;
+  }
+
+  // Live WebView jar for the active account; otherwise the account's saved
+  // cookie snapshot (muse hosts only) so private attachments still open.
+  private String cookieForAccount(int id, String url) {
+    if (id == activeId) {
+      String live = CookieManager.getInstance().getCookie(url);
+      if (live != null && !live.isEmpty()) return live;
+    }
+    String raw = prefs.getString("cookies_" + id, null);
+    if (raw == null) return null;
+    String host = lower(Uri.parse(url).getHost());
+    if (host.isEmpty()) return null;
+    try {
+      JSONObject jar = new JSONObject(raw);
+      StringBuilder sb = new StringBuilder();
+      Iterator<String> keys = jar.keys();
+      while (keys.hasNext()) {
+        String key = keys.next();
+        String keyHost = lower(Uri.parse(key).getHost());
+        if (keyHost.isEmpty()) continue;
+        if (!host.equals(keyHost) && !host.endsWith("." + keyHost)) continue;
+        if (sb.length() > 0) sb.append("; ");
+        sb.append(jar.optString(key, ""));
+      }
+      return sb.length() == 0 ? null : sb.toString();
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  private void syncAllMedia() {
+    if (automating) {
+      Toast.makeText(this, "Tunggu proses selesai", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    final List<Integer> ids = new ArrayList<>();
+    for (int i = 0; i < accounts.length(); i++) {
+      JSONObject a = accounts.optJSONObject(i);
+      if (a != null) ids.add(a.optInt("id"));
+    }
+    if (ids.isEmpty()) {
+      Toast.makeText(this, "Belum ada akun", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    final int backId = activeId;
+    final String backUrl = web.getUrl() == null ? HOME : web.getUrl();
+    beginAutomation("Scan media 0/" + ids.size() + " akun...");
+    saveState(backId, () -> runMediaSync(ids, 0, backId, backUrl, new int[]{0}));
+  }
+
+  private void runMediaSync(final List<Integer> ids, final int index,
+                            final int backId, final String backUrl, final int[] found) {
+    if (index >= ids.size()) {
+      reopenDownloads = true;
+      finishAutomation(backId, backUrl, "Selesai: " + found[0] + " media ditemukan");
+      return;
+    }
+    final int id = ids.get(index);
+    JSONObject acc = findAccount(id);
+    setTaskStatus(true, "Scan media " + mentionLabel(acc) + " (" + (index + 1) + "/" + ids.size() + ")");
+    activateSession(id);
+    awaitPageLoad(() -> ui.postDelayed(() -> {
+      if (web == null) {
+        runMediaSync(ids, index + 1, backId, backUrl, found);
+        return;
+      }
+      web.evaluateJavascript(Scripts.mediaScan(), value -> ui.postDelayed(() -> {
+        int n = 0;
+        try {
+          JSONArray arr = new JSONArray(value == null ? "[]" : value);
+          n = arr.length();
+          mediaIndex.merge(id, arr);
+        } catch (Exception ignored) {
+        }
+        found[0] += n;
+        saveCookies(id);
+        runMediaSync(ids, index + 1, backId, backUrl, found);
+      }, 500));
+    }, 2500));
+    web.loadUrl(HOME);
   }
 
   // window.open is already intercepted by HOOK_JS; this path is only reached for
@@ -1170,6 +1710,7 @@ public class MainActivity extends Activity {
     if (accountPanel != null) accountPanel.setVisibility(View.GONE);
     if (notifPanel != null) notifPanel.setVisibility(View.GONE);
     if (groupPanel != null) groupPanel.setVisibility(View.GONE);
+    if (downloadPanel != null) downloadPanel.setVisibility(View.GONE);
   }
 
   private void openAccountPanel() {
@@ -1200,10 +1741,12 @@ public class MainActivity extends Activity {
 
   private void beginAutomation(String msg) {
     automating = true;
+    reopenDownloads = false;
     accountBtn.setEnabled(false);
     notifBtn.setEnabled(false);
     groupBtn.setEnabled(false);
     reloadBtn.setEnabled(false);
+    if (downloadBtn != null) downloadBtn.setEnabled(false);
     accountChip.setEnabled(false);
     setTaskStatus(true, msg == null ? "" : msg);
   }
@@ -1242,9 +1785,16 @@ public class MainActivity extends Activity {
       notifBtn.setEnabled(true);
       groupBtn.setEnabled(true);
       reloadBtn.setEnabled(true);
+      if (downloadBtn != null) downloadBtn.setEnabled(true);
       accountChip.setEnabled(true);
       setTaskStatus(false, "");
       updateNotifBadge();
+      if (reopenDownloads) {
+        reopenDownloads = false;
+        hidePanels();
+        refreshDownloadPanel();
+        if (downloadPanel != null) downloadPanel.setVisibility(View.VISIBLE);
+      }
       if (message != null && !message.isEmpty()) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
       }
@@ -2074,6 +2624,10 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "Tunggu balasan grup selesai", Toast.LENGTH_SHORT).show();
         return true;
       }
+      if (downloadPanel != null && downloadPanel.getVisibility() == View.VISIBLE) {
+        hidePanels();
+        return true;
+      }
       if (web != null && web.canGoBack()) {
         web.goBack();
         return true;
@@ -2105,6 +2659,7 @@ public class MainActivity extends Activity {
   @Override
   protected void onDestroy() {
     dropTempPopup();
+    if (media != null) media.shutdown();
     if (web != null) {
       saveCookies(activeId);
       web.removeAllViews();

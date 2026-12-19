@@ -10,8 +10,9 @@ many accounts, each with its own `hatch_sess` cookie.
   snapshot before the page loads. Only one renderer ever exists, so ten accounts
   cost the same memory as one.
 - Dark launcher UI: top bar with the active account chip and a reload button,
-  thumb-reachable bottom navigation (**Akun / Notif / Grup / Muat**), and
-  full-screen rounded-card panels for accounts, notifications and group chat.
+  thumb-reachable bottom navigation (**Akun / Notif / Grup / Unduh / Muat**), and
+  full-screen rounded-card panels for accounts, notifications, group chat and
+  the download center.
 - Every page, popup and sign-in/connector flow stays inside the single WebView.
   Opening the app never launches Chrome or any external browser/app.
 - `window.open` is intercepted with a JS bridge that routes the URL back into the
@@ -31,6 +32,18 @@ many accounts, each with its own `hatch_sess` cookie.
   sama (kirim → tunggu balasan → kumpulkan), lalu semua balasan tampil sebagai
   bubble chat (kiri untuk akun, kanan untuk pesan kita). Pilihan peserta diatur
   lewat chip **Peserta** di atas percakapan.
+- **Pusat unduhan**: tombol **Unduh** membuka panel berisi foto/video yang
+  dikirim di semua akun muse. **Scan akun** memindai tiap akun berurutan lewat
+  WebView yang sama (cookie akun dipasang, halaman dimuat, media dikumpulkan),
+  lalu daftar disimpan per akun. Ada chip filter **Semua / @akun1 / @akun2 ...**,
+  tiap baris punya checkbox untuk memilih beberapa media, tombol **Download
+  dipilih (n)** untuk yang dicentang, **Download semua (n)** untuk seluruh media
+  di filter aktif, dan **Halaman ini** untuk memilih media di halaman yang
+  sedang terbuka. Tekan lama foto/video di halaman juga langsung menawarkan
+  unduhan. Media `http(s)` diunduh di antrean satu worker memakai cookie akun
+  pemiliknya; `blob:`/`data:` dibaca halaman lalu dikirim per chunk. Semua hasil
+  masuk ke galeri bersama: `Pictures/Muse`, `Movies/Muse`, atau `Downloads/Muse`
+  lewat MediaStore (tanpa izin penyimpanan tambahan).
 - **Auto-update**: on launch the app asks
   `api.github.com/repos/famgua-gif/Muse-multidesk-mobile/releases/latest` for the
   newest release and compares its tag with the installed `versionName`. When a
