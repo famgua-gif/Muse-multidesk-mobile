@@ -9,32 +9,32 @@ many accounts, each with its own `hatch_sess` cookie.
   jar and localStorage into `SharedPreferences` and restores the target account's
   snapshot before the page loads. Only one renderer ever exists, so ten accounts
   cost the same memory as one.
-- Connector logins never happen inside the WebView. A `facebook.com`,
-  `instagram.com`, `threads.net`, `whatsapp.com`, `accounts.meta.com`,
-  `accounts.google.com`, `appleid.apple.com` or `login.microsoftonline.com` URL
-  is handed to the native app that owns the domain. If that app is not installed,
-  the URL goes to a real browser (Chrome, Brave, Firefox, Edge, Samsung
-  Internet), not to an embedded login page.
-- `window.open` is intercepted with a JS bridge, so no second WebView is created
-  for popups. `<a target="_blank">` links fall back to a throwaway WebView that
+- Dark launcher UI: top bar with the active account chip and a reload button,
+  thumb-reachable bottom navigation (**Akun / Notif / Grup / Muat**), and
+  full-screen rounded-card panels for accounts, notifications and group chat.
+- Every page, popup and sign-in/connector flow stays inside the single WebView.
+  Opening the app never launches Chrome or any external browser/app.
+- `window.open` is intercepted with a JS bridge that routes the URL back into the
+  main WebView, so no second WebView is created for popups and OAuth popup flows
+  stay in-app. `<a target="_blank">` links fall back to a throwaway WebView that
   is destroyed 300 ms after its URL is read.
-- Returning from the native app reloads the page so the connector state shows up.
 - **Notifikasi gabungan**: setiap halaman muse dipindai lewat JS bridge; tombol
   `Allow` / `Approve` / `Izinkan` / `Setujui` di dalam kartu request/notifikasi
-  dicatat per akun. Tombol **Notif** di bar atas membuka satu kotak masuk untuk
-  semua akun: **Setujui semua** menjalankan satu klik persetujuan di tiap akun
-  secara berurutan (satu WebView, sesi cookie diganti lalu dikembalikan), dan
+  dicatat per akun. Tombol **Notif** di navigasi bawah membuka panel inbox untuk
+  semua akun: kartu permintaan bisa diketuk untuk membuka akun terkait.
+  **Setujui semua** menjalankan satu klik persetujuan di tiap akun secara
+  berurutan (satu WebView, sesi cookie diganti lalu dikembalikan), dan
   **Cek semua akun** memindai halaman notifikasi tiap akun.
 - **Grup chat**: tombol **Grup** membuka satu percakapan untuk semua akun.
   Pesan dikirim ke akun yang disebut (`@akun1`, `@akun2`, ...) atau ke semua
   peserta bila tanpa mention. Tiap akun dijalankan berurutan di WebView yang
-  sama (kirim → tunggu balasan → kumpulkan), lalu semua balasan tampil dalam
-  satu thread dengan label akunnya. Pilihan peserta bisa diatur lewat tombol
-  **Peserta**.
+  sama (kirim → tunggu balasan → kumpulkan), lalu semua balasan tampil sebagai
+  bubble chat (kiri untuk akun, kanan untuk pesan kita). Pilihan peserta diatur
+  lewat chip **Peserta** di atas percakapan.
 - **Auto-update**: on launch the app asks
   `api.github.com/repos/famgua-gif/Muse-multidesk-mobile/releases/latest` for the
   newest release and compares its tag with the installed `versionName`. When a
-  newer tag is published, an **Update** button appears in the top bar; tapping it
+  newer tag is published, an update banner appears below the top bar; **Unduh**
   downloads the release APK, then hands it to the system installer through
   `ApkProvider` (`content://id.muse.multidesk.apk/update.apk`). Android asks once
   for "install unknown apps" permission. No manual reinstall after this version.
@@ -82,7 +82,7 @@ CI builds it too — every push to `main` uploads the APK as an artifact, and a
 
 Release builds are signed with the fixed key in `app/muse-release.keystore`
 (alias `muse`), so every CI build has the same signature and future updates
-install over the previous version. `v1.2.0` is the first release with this key:
-the older `v1.0.0` / `v1.1.0` builds were signed with the throwaway debug key,
-so uninstall the old app once before installing `v1.2.0`. After that, in-app
-updates work normally and Play Protect no longer sees a debug-signed APK.
+install over the previous version. `v1.2.0` and later use this key: the older
+`v1.0.0` / `v1.1.0` builds were signed with the throwaway debug key, so uninstall
+the old app once before installing `v1.2.0` or newer. After that, in-app updates
+work normally and Play Protect no longer sees a debug-signed APK.

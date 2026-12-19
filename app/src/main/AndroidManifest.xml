@@ -6,28 +6,6 @@
     <!-- Lets the in-app updater hand a newer release APK to the system installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- The launcher must be able to see which native connector apps exist so it
-         can hand a facebook.com / instagram.com popup to the real app. Android 11+
-         hides installed packages unless they are declared here. -->
-    <queries>
-        <package android:name="com.facebook.katana" />
-        <package android:name="com.facebook.lite" />
-        <package android:name="com.facebook.orca" />
-        <package android:name="com.instagram.android" />
-        <package android:name="com.instagram.barcelona" />
-        <package android:name="com.whatsapp" />
-        <package android:name="com.android.chrome" />
-        <package android:name="com.brave.browser" />
-        <package android:name="org.mozilla.firefox" />
-        <package android:name="com.microsoft.emmx" />
-        <package android:name="com.sec.android.app.sbrowser" />
-
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="https" />
-        </intent>
-    </queries>
-
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
