@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Muse Multidesk Mobile — Contoh GUI v1.2.3</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: #07080c; }
+  body {
+    font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: #E7E9F3;
+    padding: 34px 36px 38px;
+  }
+  .board { display: flex; gap: 34px; align-items: flex-start; justify-content: center; }
+  .col { width: 360px; }
+  .cap { text-align: center; font-size: 14px; font-weight: 600; color: #E7E9F3; margin-bottom: 4px; }
+  .sub { text-align: center; font-size: 11px; color: #8B90A8; margin-bottom: 14px; letter-spacing: .2px; }
+  .phone {
+    width: 360px; height: 790px; border-radius: 34px; overflow: hidden;
+    background: #0f1016; border: 1px solid #2a2e40;
+    box-shadow: 0 0 0 7px #14161f, 0 22px 60px rgba(0,0,0,.55);
+    display: flex; flex-direction: column; position: relative;
+  }
+  .status {
+    height: 28px; flex: 0 0 28px; background: #171923; display: flex;
+    align-items: center; justify-content: space-between; padding: 0 18px;
+    font-size: 11px; font-weight: 600; color: #E7E9F3; letter-spacing: .2px;
+  }
+  .status .icons { display: flex; gap: 5px; align-items: center; }
+  .bar { width: 14px; height: 7px; border: 1px solid #8B90A8; border-radius: 2px; position: relative; }
+  .bar::after { content: ""; position: absolute; inset: 1px; width: 60%; background: #E7E9F3; border-radius: 1px; }
+  .sig { display: flex; gap: 2px; align-items: flex-end; height: 8px; }
+  .sig i { width: 2px; background: #E7E9F3; display: block; border-radius: 1px; }
+  .sysnav {
+    height: 22px; flex: 0 0 22px; background: #11141c; display: flex;
+    align-items: center; justify-content: center;
+  }
+  .sysnav i { width: 96px; height: 4px; border-radius: 9px; background: #5b6076; display: block; }
+
+  /* top bar */
+  .top {
+    height: 60px; flex: 0 0 60px; background: #171923; display: flex;
+    align-items: center; padding: 6px 8px 6px 12px; gap: 0;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #6eb4ff; flex: 0 0 9px; }
+  .brand { font-size: 17px; font-weight: 700; margin-left: 8px; letter-spacing: .1px; }
+  .chip {
+    margin-left: 14px; height: 48px; background: #1e2130; border-radius: 24px;
+    display: flex; align-items: center; padding: 4px 14px 4px 4px; gap: 8px; flex: 0 0 auto;
+  }
+  .av {
+    width: 28px; height: 28px; border-radius: 50%; background: #6eb4ff; color: #0b1626;
+    font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+  }
+  .chip span { font-size: 13px; font-weight: 700; white-space: nowrap; }
+  .spacer { flex: 1 1 auto; }
+  .pill {
+    height: 48px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 600; padding: 0 14px; white-space: nowrap; flex: 0 0 auto;
+    background: #171923; border: 1px solid #2a2e40; color: #E7E9F3;
+  }
+  .pill.accent { background: #6eb4ff; border-color: #6eb4ff; color: #0b1626; font-weight: 700; }
+  .pill.soft { background: #1e2130; border-color: #1e2130; color: #6eb4ff; font-weight: 700; }
+  .pill.danger { background: #171923; border-color: #2a2e40; color: #ff6b6b; font-weight: 600; padding: 0 12px; }
+  .pill.sm { padding: 0 11px; }
+
+  /* update banner */
+  .banner {
+    margin: 8px 12px 0; padding: 8px 8px 8px 12px; background: #1b2436;
+    border: 1px solid #2e4a6b; border-radius: 12px; display: flex; align-items: center; gap: 8px;
+  }
+  .banner .txt { flex: 1 1 auto; min-width: 0; }
+  .banner .t1 { font-size: 13px; color: #CFE6FF; font-weight: 600; }
+  .banner .t2 { font-size: 11px; color: #8fb4d9; margin-top: 2px; }
+  .banner .pill { height: 48px; padding: 0 14px; }
+  .task {
+    margin-top: 8px; background: #1e2130; color: #C9D1FF; font-size: 12px;
+    padding: 8px 12px; display: flex; justify-content: space-between;
+  }
+
+  /* webview area */
+  .web { flex: 1 1 auto; background: #0b0d12; display: flex; flex-direction: column; min-height: 0; position: relative; }
+  .whead {
+    height: 50px; display: flex; align-items: center; gap: 10px; padding: 0 14px;
+    background: #10131b; border-bottom: 1px solid #1b1f2c;
+  }
+  .whead .logo {
+    width: 30px; height: 30px; border-radius: 10px; background: linear-gradient(135deg,#6eb4ff,#3d6fd8);
+    display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px; color: #0b1626;
+  }
+  .whead .wt { font-size: 14px; font-weight: 700; }
+  .whead .ws { font-size: 11px; color: #8B90A8; margin-top: 1px; }
+  .chat { flex: 1 1 auto; padding: 12px 12px 8px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+  .msg { display: flex; gap: 8px; align-items: flex-end; }
+  .msg.me { flex-direction: row-reverse; }
+  .mav { width: 26px; height: 26px; border-radius: 50%; flex: 0 0 26px; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; color: #0b1626; }
+  .mav.a { background: #6eb4ff; }
+  .mav.b { background: #ffb86b; }
+  .mav.c { background: #9d8cff; }
+  .bub {
+    max-width: 236px; background: #171923; border: 1px solid #23273a; border-radius: 14px 14px 14px 4px;
+    padding: 8px 11px; font-size: 12.5px; line-height: 1.42; color: #E7E9F3;
+  }
+  .msg.me .bub { background: #24344f; border-color: #2e4a6b; border-radius: 14px 14px 4px 14px; }
+  .bub .who { font-size: 10px; color: #6eb4ff; font-weight: 700; margin-bottom: 2px; }
+  .media-card {
+    width: 200px; height: 104px; border-radius: 10px; margin-top: 6px;
+    background: linear-gradient(135deg,#1f3560 0%,#345a9e 45%,#6eb4ff 100%);
+    position: relative; overflow: hidden;
+  }
+  .media-card::after {
+    content: ""; position: absolute; width: 74px; height: 74px; border-radius: 50%;
+    right: -18px; top: -20px; background: rgba(255,255,255,.14);
+  }
+  .media-card .play {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+    width: 30px; height: 30px; border-radius: 50%; background: rgba(15,16,22,.62);
+    display: flex; align-items: center; justify-content: center; color: #fff; font-size: 11px;
+  }
+  .media-card .tag { position: absolute; left: 8px; bottom: 7px; font-size: 10px; color: #eaf3ff; font-weight: 600; }
+  .composer { display: flex; gap: 8px; padding: 8px 10px 10px; background: #0e1119; border-top: 1px solid #1b1f2c; }
+  .input {
+    flex: 1 1 auto; height: 40px; border-radius: 20px; background: #171923; border: 1px solid #2a2e40;
+    display: flex; align-items: center; padding: 0 14px; color: #6f7690; font-size: 12px;
+  }
+  .send { width: 40px; height: 40px; border-radius: 50%; background: #6eb4ff; color: #0b1626; font-weight: 800; font-size: 13px; display: flex; align-items: center; justify-content: center; }
+
+  /* bottom nav */
+  .nav { flex: 0 0 auto; background: #11141c; padding: 6px 6px 10px; display: flex; gap: 8px; }
+  .nav .pill { flex: 1 1 0; padding: 0; }
+
+  /* panels */
+  .view { flex: 1 1 auto; background: #0f1016; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .phead {
+    flex: 0 0 auto; display: flex; align-items: center; padding: 8px; background: #0f1016;
+  }
+  .back {
+    width: 48px; height: 48px; border-radius: 12px; background: #171923; border: 1px solid #2a2e40;
+    display: flex; align-items: center; justify-content: center; color: #E7E9F3; font-size: 18px; flex: 0 0 48px;
+  }
+  .ptitle { font-size: 17px; font-weight: 700; margin-left: 10px; flex: 1 1 auto; }
+  .phead .pill { flex: 0 0 auto; }
+  .scroll { flex: 1 1 auto; overflow: hidden; padding: 4px 16px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .hint-line { font-size: 13px; color: #8B90A8; padding: 4px 2px 4px; }
+  .card {
+    background: #171923; border: 1px solid #2a2e40; border-radius: 14px;
+    display: flex; align-items: center; padding: 12px; gap: 10px; flex: 0 0 auto;
+  }
+  .card.active { background: #1e2130; border-color: #6eb4ff; }
+  .card .av40 {
+    width: 40px; height: 40px; border-radius: 50%; flex: 0 0 40px; display: flex; align-items: center;
+    justify-content: center; font-size: 16px; font-weight: 700; background: #1e2130; color: #E7E9F3;
+  }
+  .card.active .av40 { background: #6eb4ff; color: #0b1626; }
+  .card .mid { flex: 1 1 auto; min-width: 0; }
+  .card .nm { font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card .mt { font-size: 12px; color: #8B90A8; margin-top: 2px; }
+  .badge {
+    font-size: 11px; font-weight: 700; color: #6eb4ff; border: 1px solid #6eb4ff;
+    background: #171923; border-radius: 10px; padding: 3px 8px; flex: 0 0 auto;
+  }
+  .addbtn {
+    height: 48px; border-radius: 14px; background: #1e2130; color: #6eb4ff; font-size: 13px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  }
+  .foot-hint { font-size: 12px; color: #8B90A8; text-align: center; padding: 8px 16px 16px; line-height: 1.5; flex: 0 0 auto; }
+
+  /* summary + chips + rows */
+  .summary {
+    margin: 12px 16px 8px; background: #171923; border: 1px solid #2a2e40; border-radius: 12px;
+    padding: 12px; font-size: 13px; color: #E7E9F3; flex: 0 0 auto;
+  }
+  .chips { display: flex; gap: 8px; padding: 0 16px 8px; flex: 0 0 auto; overflow: hidden; }
+  .chips .pill { flex: 0 0 auto; }
+  .chips .pill.on { background: #6eb4ff; border-color: #6eb4ff; color: #0b1626; font-weight: 700; }
+  .rows { flex: 1 1 auto; overflow: hidden; padding: 4px 16px 8px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .row {
+    background: #171923; border: 1px solid #2a2e40; border-radius: 12px; padding: 10px 12px 10px 8px;
+    display: flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  }
+  .cb {
+    width: 48px; height: 48px; flex: 0 0 48px; display: flex; align-items: center; justify-content: center;
+  }
+  .box {
+    width: 19px; height: 19px; border-radius: 4px; border: 2px solid #6eb4ff; display: flex;
+    align-items: center; justify-content: center; color: #0b1626; font-size: 12px; font-weight: 900;
+  }
+  .box.on { background: #6eb4ff; }
+  .row .rt { flex: 1 1 auto; min-width: 0; }
+  .row .rn { font-size: 14px; color: #E7E9F3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .rs { font-size: 12px; color: #8B90A8; margin-top: 4px; }
+  .actions {
+    flex: 0 0 auto; background: #171923; padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .actions .line { display: flex; gap: 8px; }
+  .actions .line .pill { flex: 1 1 0; padding: 0; }
+  .actions .full { width: 100%; height: 48px; }
+
+  /* notif */
+  .nsum {
+    margin: 0 16px 4px; background: #171923; border: 1px solid #2a2e40; border-radius: 12px;
+    padding: 12px; font-size: 13px; flex: 0 0 auto;
+  }
+  .ngroup { font-size: 13px; font-weight: 700; color: #6eb4ff; padding: 10px 2px 6px; flex: 0 0 auto; }
+  .ngroup em { font-style: normal; font-weight: 400; color: #8B90A8; font-size: 12px; }
+  .ncard {
+    background: #171923; border: 1px solid #2a2e40; border-radius: 12px; padding: 12px; flex: 0 0 auto;
+  }
+  .ncard .nt { font-size: 13px; line-height: 1.35; }
+  .ncard .ns { font-size: 12px; color: #8B90A8; margin-top: 4px; }
+  .foot-note { text-align: center; font-size: 11px; color: #5f657d; margin-top: 21px; letter-spacing: .2px; }
+</style>
+</head>
+<body>
+<div class="board">
+
+  <!-- ============ 1. MAIN ============ -->
+  <div class="col">
+    <div class="cap">1. Layar utama</div>
+    <div class="sub">Top bar + WebView Muse + bottom nav</div>
+    <div class="phone">
+      <div class="status">
+        <span>9:41</span>
+        <span class="icons">
+          <span class="sig"><i style="height:3px"></i><i style="height:5px"></i><i style="height:7px"></i><i style="height:8px"></i></span>
+          <span class="bar"></span>
+        </span>
+      </div>
+
+      <div class="top">
+        <span class="dot"></span>
+        <span class="brand">Muse</span>
+        <span class="chip"><span class="av">A</span><span>Aditya</span></span>
+        <span class="spacer"></span>
+        <span class="pill">Muat ulang</span>
+      </div>
+
+      <div class="banner">
+        <div class="txt">
+          <div class="t1">Versi 1.2.4 tersedia</div>
+          <div class="t2">Ketuk Unduh, APK dipasang otomatis</div>
+        </div>
+        <span class="pill accent">Unduh</span>
+        <span class="pill">Tutup</span>
+      </div>
+      <div class="task"><span>Mengunduh pembaruan…</span><span>64%</span></div>
+
+      <div class="web">
+        <div class="whead">
+          <div class="logo">M</div>
+          <div>
+            <div class="wt">Muse</div>
+            <div class="ws">Obrolan · semua akun di satu WebView</div>
+          </div>
+        </div>
+        <div class="chat">
+          <div class="msg">
+            <div class="mav b">S</div>
+            <div class="bub"><div class="who">@sinta</div>Eh, foto yang kemarin udah kamu upload?</div>
+          </div>
+          <div class="msg me">
+            <div class="mav a">A</div>
+            <div class="bub">Udah dong, aku kirim ulang ya.
+              <div class="media-card">
+                <div class="play">▶</div>
+                <div class="tag">VID_20261218_203118.mp4</div>
+              </div>
+            </div>
+          </div>
+          <div class="msg">
+            <div class="mav c">R</div>
+            <div class="bub"><div class="who">@raka</div>Mantap, tinggal cerita malam ini.</div>
+          </div>
+          <div class="msg me">
+            <div class="mav a">A</div>
+            <div class="bub">Nanti aku buka grupnya lewat tombol Grup aja.</div>
+          </div>
+        </div>
+        <div class="composer">
+          <div class="input">Tulis pesan…</div>
+          <div class="send">➤</div>
+        </div>
+      </div>
+
+      <div class="nav">
+        <span class="pill">Akun</span>
+        <span class="pill">Notif</span>
+        <span class="pill">Grup</span>
+        <span class="pill">Unduh</span>
+        <span class="pill">Muat</span>
+      </div>
+      <div class="sysnav"><i></i></div>
+    </div>
+  </div>
+
+  <!-- ============ 2. AKUN ============ -->
+  <div class="col">
+    <div class="cap">2. Panel Akun</div>
+    <div class="sub">Pindah akun, aktif, hapus, tambah akun</div>
+    <div class="phone">
+      <div class="status">
+        <span>9:41</span>
+        <span class="icons">
+          <span class="sig"><i style="height:3px"></i><i style="height:5px"></i><i style="height:7px"></i><i style="height:8px"></i></span>
+          <span class="bar"></span>
+        </span>
+      </div>
+      <div class="view">
+        <div class="phead">
+          <div class="back">‹</div>
+          <div class="ptitle">Akun</div>
+        </div>
+        <div class="scroll">
+          <div class="hint-line">Pilih akun untuk berpindah</div>
+
+          <div class="card active">
+            <div class="av40">A</div>
+            <div class="mid"><div class="nm">Aditya Pratama</div><div class="mt">@aditya</div></div>
+            <span class="badge">Aktif</span>
+            <span class="pill danger">Hapus</span>
+          </div>
+
+          <div class="card">
+            <div class="av40">S</div>
+            <div class="mid"><div class="nm">Sinta Maharani</div><div class="mt">@sinta</div></div>
+            <span class="pill danger">Hapus</span>
+          </div>
+
+          <div class="card">
+            <div class="av40">R</div>
+            <div class="mid"><div class="nm">Raka Dwi</div><div class="mt">@raka</div></div>
+            <span class="pill danger">Hapus</span>
+          </div>
+
+          <div class="addbtn">+&nbsp; Tambah akun</div>
+        </div>
+        <div class="foot-hint">Tiap akun punya sesi cookie sendiri. Pindah akun menyimpan sesi yang sedang aktif dulu.</div>
+      </div>
+      <div class="sysnav"><i></i></div>
+    </div>
+  </div>
+
+  <!-- ============ 3. UNDUHAN ============ -->
+  <div class="col">
+    <div class="cap">3. Panel Unduhan</div>
+    <div class="sub">Filter akun, checkbox, download terpilih / semua / halaman</div>
+    <div class="phone">
+      <div class="status">
+        <span>9:41</span>
+        <span class="icons">
+          <span class="sig"><i style="height:3px"></i><i style="height:5px"></i><i style="height:7px"></i><i style="height:8px"></i></span>
+          <span class="bar"></span>
+        </span>
+      </div>
+      <div class="view">
+        <div class="phead">
+          <div class="back">‹</div>
+          <div class="ptitle">Unduhan</div>
+          <span class="pill">Scan akun</span>
+        </div>
+        <div class="summary">12 media dari 3 akun · 2 dipilih · tampil 12</div>
+        <div class="chips">
+          <span class="pill on">Semua (12)</span>
+          <span class="pill">@aditya (7)</span>
+          <span class="pill">@sinta (5)</span>
+        </div>
+        <div class="rows">
+          <div class="row">
+            <div class="cb"><div class="box on">✓</div></div>
+            <div class="rt"><div class="rn">IMG_20261218_204512.jpg</div><div class="rs">Akun: Aditya Pratama</div></div>
+          </div>
+          <div class="row">
+            <div class="cb"><div class="box on">✓</div></div>
+            <div class="rt"><div class="rn">VID_20261218_203118.mp4</div><div class="rs">Akun: Sinta Maharani</div></div>
+          </div>
+          <div class="row">
+            <div class="cb"><div class="box"></div></div>
+            <div class="rt"><div class="rn">IMG_20261218_201044.jpg</div><div class="rs">Akun: Aditya Pratama</div></div>
+          </div>
+          <div class="row">
+            <div class="cb"><div class="box"></div></div>
+            <div class="rt"><div class="rn">VID_20261218_195830.mp4</div><div class="rs">Akun: Raka Dwi</div></div>
+          </div>
+          <div class="row">
+            <div class="cb"><div class="box"></div></div>
+            <div class="rt"><div class="rn">IMG_20261218_194402.jpg</div><div class="rs">Akun: Sinta Maharani</div></div>
+          </div>
+        </div>
+        <div class="actions">
+          <span class="pill accent full">Download dipilih (2)</span>
+          <div class="line">
+            <span class="pill">Download semua</span>
+            <span class="pill">Halaman ini</span>
+          </div>
+        </div>
+      </div>
+      <div class="sysnav"><i></i></div>
+    </div>
+  </div>
+
+  <!-- ============ 4. NOTIFIKASI ============ -->
+  <div class="col">
+    <div class="cap">4. Panel Notifikasi</div>
+    <div class="sub">Permintaan persetujuan lintas akun</div>
+    <div class="phone">
+      <div class="status">
+        <span>9:41</span>
+        <span class="icons">
+          <span class="sig"><i style="height:3px"></i><i style="height:5px"></i><i style="height:7px"></i><i style="height:8px"></i></span>
+          <span class="bar"></span>
+        </span>
+      </div>
+      <div class="view">
+        <div class="phead">
+          <div class="back">‹</div>
+          <div class="ptitle">Notifikasi</div>
+          <span class="pill">Cek akun</span>
+        </div>
+        <div class="nsum">3 permintaan menunggu persetujuan</div>
+        <div class="scroll" style="padding-top:2px;">
+          <div class="ngroup">@aditya <em>·&nbsp; Aditya Pratama</em></div>
+          <div class="ncard">
+            <div class="nt">Permintaan akses foto galeri</div>
+            <div class="ns">Ketuk untuk buka di akun ini</div>
+          </div>
+          <div class="ncard">
+            <div class="nt">Minta bergabung ke grup “Malam Minggu”</div>
+            <div class="ns">Ketuk untuk buka di akun ini</div>
+          </div>
+          <div class="ngroup">@sinta <em>·&nbsp; Sinta Maharani</em></div>
+          <div class="ncard">
+            <div class="nt">Permintaan akses mikrofon</div>
+            <div class="ns">Ketuk untuk buka di akun ini</div>
+          </div>
+        </div>
+        <div class="actions">
+          <span class="pill accent full">Setujui semua</span>
+          <div class="line">
+            <span class="pill">Cek semua akun</span>
+            <span class="pill">Bersihkan</span>
+          </div>
+        </div>
+      </div>
+      <div class="sysnav"><i></i></div>
+    </div>
+  </div>
+
+</div>
+<div class="foot-note">Muse Multidesk Mobile v1.2.3 — mockup GUI berdasarkan MainActivity.java (palet #0f1016 · #171923 · #6eb4ff)</div>
+</body>
+</html>
