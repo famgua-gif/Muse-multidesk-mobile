@@ -60,6 +60,8 @@ many accounts, each with its own `hatch_sess` cookie.
   the flow resumes on return to the app. If the permission is still off, the
   banner shows **Pasang** for a single tap.
 
+  ![Contoh GUI](docs/gui-mockup.png)
+
 ## Releases
 
 Push to `main` → CI builds → if `versionName` in `app/build.gradle` has no
