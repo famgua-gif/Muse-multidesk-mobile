@@ -12,7 +12,10 @@ many accounts, each with its own `hatch_sess` cookie.
 - Dark launcher UI: top bar with the active account chip and a reload button,
   thumb-reachable bottom navigation (**Akun / Notif / Grup / Unduh / Muat**), and
   full-screen rounded-card panels for accounts, notifications, group chat and
-  the download center.
+  the download center. All tappables meet the 48dp Android touch target, use
+  ripple feedback with distinct pressed/disabled states, 16dp panel gutters and
+  a 4/8dp spacing rhythm; muted text and input hints stay above 4.5:1 contrast
+  on the dark surfaces.
 - Every page, popup and sign-in/connector flow stays inside the single WebView.
   Opening the app never launches Chrome or any external browser/app.
 - `window.open` is intercepted with a JS bridge that routes the URL back into the
@@ -44,13 +47,18 @@ many accounts, each with its own `hatch_sess` cookie.
   pemiliknya; `blob:`/`data:` dibaca halaman lalu dikirim per chunk. Semua hasil
   masuk ke galeri bersama: `Pictures/Muse`, `Movies/Muse`, atau `Downloads/Muse`
   lewat MediaStore (tanpa izin penyimpanan tambahan).
-- **Auto-update**: on launch the app asks
-  `api.github.com/repos/famgua-gif/Muse-multidesk-mobile/releases/latest` for the
-  newest release and compares its tag with the installed `versionName`. When a
-  newer tag is published, an update banner appears below the top bar; **Unduh**
-  downloads the release APK, then hands it to the system installer through
-  `ApkProvider` (`content://id.muse.multidesk.apk/update.apk`). Android asks once
-  for "install unknown apps" permission. No manual reinstall after this version.
+- **Auto-update**: the app checks
+  `api.github.com/repos/famgua-gif/Muse-multidesk-mobile/releases/latest` on
+  launch, on every resume (throttled to once a minute), and every 10 minutes
+  while in the foreground, comparing the release tag with its installed
+  `versionName`. When a newer tag is published the update banner appears and
+  the release APK is downloaded automatically into the app cache (with
+  percentage progress and a PK zip-header check). Once the download is valid,
+  the app opens the system installer by itself through `ApkProvider`
+  (`content://id.muse.multidesk.apk/update.apk`) once per version. The first
+  time, Android asks for "install unknown apps" permission; after it is granted
+  the flow resumes on return to the app. If the permission is still off, the
+  banner shows **Pasang** for a single tap.
 
 ## Releases
 

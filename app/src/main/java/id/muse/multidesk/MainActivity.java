@@ -8,7 +8,10 @@ import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -156,8 +159,17 @@ public class MainActivity extends Activity {
   private static final int C_TEXT = 0xFFE7E9F3;
   private static final int C_MUTED = 0xFF8B90A8;
   private static final int C_ACCENT = 0xFF6EB4FF;
+  private static final int C_ACCENT_PRESSED = 0xFF5AA5F0;
   private static final int C_ACCENT_DARK = 0xFF04121F;
   private static final int C_DANGER = 0xFFFF6B6B;
+  private static final int C_PRESSED = 0xFF2A2F44;
+  private static final int C_DISABLED_BG = 0xFF1B1E2A;
+  private static final int C_DISABLED_TEXT = 0xFF6B7188;
+  private static final int C_HINT = 0xFF8B90A8;
+  // Android touch target floor: 48dp. Every tappable control below uses it.
+  private static final int TOUCH = 48;
+  private static final long UPDATE_POLL_MS = 10L * 60L * 1000L;
+  private static final long UPDATE_RESUME_GAP_MS = 60L * 1000L;
 
   private LinearLayout accountChip;
   private TextView accountAvatar;
@@ -179,11 +191,24 @@ public class MainActivity extends Activity {
   private boolean checkingUpdate;
   private boolean downloadingUpdate;
   private boolean waitingInstallPermission;
+  private boolean resumed;
+  private String autoInstallTag;
   private long lastUpdateCheck;
+  private final Runnable updatePoll = new Runnable() {
+    @Override
+    public void run() {
+      if (!resumed) return;
+      checkUpdate(true);
+      ui.removeCallbacks(this);
+      ui.postDelayed(this, UPDATE_POLL_MS);
+    }
+  };
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+    getWindow().setStatusBarColor(C_PANEL);
+    getWindow().setNavigationBarColor(C_NAV);
     prefs = getSharedPreferences("muse_multidesk", MODE_PRIVATE);
     notifStore = new NotifStore(prefs);
     mediaIndex = new MediaIndex(prefs);
@@ -199,7 +224,13 @@ public class MainActivity extends Activity {
     pendingLs = prefs.getString("ls_" + activeId, null);
     updateAccountLabel();
     web.loadUrl(HOME);
-    ui.postDelayed(() -> checkUpdate(true), 1200);
+    ui.postDelayed(() -> {
+      checkUpdate(true);
+      if (resumed) {
+        ui.removeCallbacks(updatePoll);
+        ui.postDelayed(updatePoll, UPDATE_POLL_MS);
+      }
+    }, 1200);
   }
 
   /* ---------- UI ---------- */
@@ -233,14 +264,38 @@ public class MainActivity extends Activity {
     return tv;
   }
 
+  private Drawable buttonBg(int normal, int pressed, int disabled, int radiusDp) {
+    StateListDrawable states = new StateListDrawable();
+    states.addState(new int[]{-android.R.attr.state_enabled}, bg(disabled, radiusDp));
+    states.addState(new int[]{android.R.attr.state_pressed}, bg(pressed, radiusDp));
+    states.addState(new int[]{}, bg(normal, radiusDp));
+    GradientDrawable mask = new GradientDrawable();
+    mask.setCornerRadius(dp(radiusDp));
+    mask.setColor(0xFFFFFFFF);
+    return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), states, mask);
+  }
+
+  private void rippleForeground(View v, int radiusDp) {
+    GradientDrawable mask = new GradientDrawable();
+    mask.setCornerRadius(dp(radiusDp));
+    mask.setColor(0xFFFFFFFF);
+    v.setForeground(new RippleDrawable(ColorStateList.valueOf(0x2EFFFFFF), null, mask));
+  }
+
+  // Rounded pill with ripple feedback and distinct pressed/disabled states.
   private Button pillButton(String text, boolean primary, int sizeSp) {
     Button b = new Button(this);
     b.setAllCaps(false);
     b.setText(text);
     b.setTextSize(sizeSp);
-    b.setTextColor(primary ? C_ACCENT_DARK : C_TEXT);
-    b.setBackground(bg(primary ? C_ACCENT : C_PANEL2, 12));
-    b.setPadding(dp(12), 0, dp(12), 0);
+    b.setTextColor(new ColorStateList(
+        new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}},
+        primary ? new int[]{C_DISABLED_TEXT, C_ACCENT_DARK}
+                : new int[]{C_DISABLED_TEXT, C_TEXT}));
+    b.setBackground(primary
+        ? buttonBg(C_ACCENT, C_ACCENT_PRESSED, C_DISABLED_BG, 12)
+        : buttonBg(C_PANEL2, C_PRESSED, C_DISABLED_BG, 12));
+    b.setPadding(dp(14), 0, dp(14), 0);
     b.setMinWidth(0);
     b.setMinimumWidth(0);
     b.setMinHeight(0);
@@ -274,10 +329,11 @@ public class MainActivity extends Activity {
     accountChip = new LinearLayout(this);
     accountChip.setOrientation(LinearLayout.HORIZONTAL);
     accountChip.setGravity(Gravity.CENTER_VERTICAL);
-    accountChip.setBackground(bg(C_PANEL2, 20));
-    accountChip.setPadding(dp(4), dp(4), dp(12), dp(4));
+    accountChip.setBackground(bg(C_PANEL2, 24));
+    accountChip.setPadding(dp(4), dp(4), dp(14), dp(4));
     accountChip.setClickable(true);
     accountChip.setOnClickListener(v -> openAccountPanel());
+    rippleForeground(accountChip, 24);
 
     accountAvatar = new TextView(this);
     accountAvatar.setGravity(Gravity.CENTER);
@@ -285,7 +341,7 @@ public class MainActivity extends Activity {
     accountAvatar.setTextSize(11);
     accountAvatar.setTypeface(null, Typeface.BOLD);
     accountAvatar.setBackground(circle(C_ACCENT));
-    accountChip.addView(accountAvatar, new LinearLayout.LayoutParams(dp(26), dp(26)));
+    accountChip.addView(accountAvatar, new LinearLayout.LayoutParams(dp(28), dp(28)));
 
     accountNameView = label("Akun", C_TEXT, 13, true);
     accountNameView.setSingleLine(true);
@@ -293,11 +349,11 @@ public class MainActivity extends Activity {
     accountNameView.setMaxWidth(dp(110));
     LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    nameLp.leftMargin = dp(7);
+    nameLp.leftMargin = dp(8);
     accountChip.addView(accountNameView, nameLp);
 
     LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOUCH));
     chipLp.leftMargin = dp(14);
     top.addView(accountChip, chipLp);
 
@@ -309,38 +365,41 @@ public class MainActivity extends Activity {
       if (web != null) web.reload();
     });
     top.addView(reloadBtn, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOUCH)));
     root.addView(top, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
 
     // Update strip (shown only when a newer GitHub release exists).
     updateBanner = new LinearLayout(this);
     updateBanner.setOrientation(LinearLayout.HORIZONTAL);
     updateBanner.setGravity(Gravity.CENTER_VERTICAL);
-    updateBanner.setBackground(bg(0xFF1B2436, 0));
-    updateBanner.setPadding(dp(12), dp(6), dp(8), dp(6));
+    updateBanner.setBackground(bgStroke(0xFF1B2436, 12, 0xFF2E4A6B, 1));
+    updateBanner.setPadding(dp(12), dp(8), dp(8), dp(8));
     updateBanner.setVisibility(View.GONE);
-    updateText = label("", 0xFFCFE6FF, 12, false);
+    updateText = label("", 0xFFCFE6FF, 13, false);
+    updateText.setLineSpacing(dp(2), 1f);
     updateBanner.addView(updateText, new LinearLayout.LayoutParams(0,
         ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     updateBtn = pillButton("Unduh", true, 12);
-    updateBtn.setOnClickListener(v -> promptUpdate());
+    updateBtn.setOnClickListener(v -> onUpdateButton());
     LinearLayout.LayoutParams ubLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOUCH));
     ubLp.leftMargin = dp(8);
     updateBanner.addView(updateBtn, ubLp);
-    Button laterBtn = pillButton("Nanti", false, 12);
+    Button laterBtn = pillButton("Tutup", false, 12);
     laterBtn.setOnClickListener(v -> updateBanner.setVisibility(View.GONE));
     LinearLayout.LayoutParams laterLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-    laterLp.leftMargin = dp(6);
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOUCH));
+    laterLp.leftMargin = dp(8);
     updateBanner.addView(laterBtn, laterLp);
-    root.addView(updateBanner, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    bannerLp.setMargins(dp(12), dp(8), dp(12), dp(8));
+    root.addView(updateBanner, bannerLp);
 
     taskStatus = label("", 0xFFC9D1FF, 12, false);
     taskStatus.setBackgroundColor(C_PANEL2);
-    taskStatus.setPadding(dp(12), dp(6), dp(12), dp(6));
+    taskStatus.setPadding(dp(12), dp(8), dp(12), dp(8));
     taskStatus.setVisibility(View.GONE);
     root.addView(taskStatus, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -448,7 +507,7 @@ public class MainActivity extends Activity {
     LinearLayout nav = new LinearLayout(this);
     nav.setOrientation(LinearLayout.HORIZONTAL);
     nav.setBackgroundColor(C_NAV);
-    nav.setPadding(dp(6), dp(6), dp(6), dp(8));
+    nav.setPadding(dp(6), dp(6), dp(6), dp(10));
 
     accountBtn = pillButton("Akun", false, 12);
     accountBtn.setOnClickListener(v -> openAccountPanel());
@@ -463,9 +522,9 @@ public class MainActivity extends Activity {
       if (web != null) web.reload();
     });
 
-    LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, dp(42), 1f);
-    nlp.leftMargin = dp(3);
-    nlp.rightMargin = dp(3);
+    LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, dp(TOUCH), 1f);
+    nlp.leftMargin = dp(4);
+    nlp.rightMargin = dp(4);
     nav.addView(accountBtn, new LinearLayout.LayoutParams(nlp));
     nav.addView(notifBtn, new LinearLayout.LayoutParams(nlp));
     nav.addView(groupBtn, new LinearLayout.LayoutParams(nlp));
@@ -508,10 +567,11 @@ public class MainActivity extends Activity {
     head.setPadding(dp(8), dp(8), dp(8), dp(8));
 
     Button back = pillButton("\u2039", false, 20);
+    back.setContentDescription("Kembali");
     back.setPadding(dp(14), 0, dp(14), 0);
     back.setOnClickListener(v -> hidePanels());
     head.addView(back, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOUCH)));
 
     TextView tv = label(title, C_TEXT, 17, true);
     LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0,
@@ -523,7 +583,7 @@ public class MainActivity extends Activity {
       Button act = pillButton(actionText, true, 12);
       act.setOnClickListener(action);
       head.addView(act, new LinearLayout.LayoutParams(
-          ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
+          ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOUCH)));
     }
     return head;
   }
@@ -550,15 +610,15 @@ public class MainActivity extends Activity {
     sv.setFillViewport(true);
     accountList = new LinearLayout(this);
     accountList.setOrientation(LinearLayout.VERTICAL);
-    accountList.setPadding(dp(12), dp(12), dp(12), dp(12));
+    accountList.setPadding(dp(16), dp(12), dp(16), dp(16));
     sv.addView(accountList, new ScrollView.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     wrap.addView(sv, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-    TextView hint = label("Tiap akun punya sesi cookie sendiri. Pindah akun menyimpan sesi yang sedang aktif dulu.", C_MUTED, 11, false);
+    TextView hint = label("Tiap akun punya sesi cookie sendiri. Pindah akun menyimpan sesi yang sedang aktif dulu.", C_MUTED, 12, false);
     hint.setGravity(Gravity.CENTER);
-    hint.setPadding(dp(16), dp(6), dp(16), dp(12));
+    hint.setPadding(dp(16), dp(8), dp(16), dp(16));
     wrap.addView(hint, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -572,8 +632,8 @@ public class MainActivity extends Activity {
     if (accountList == null) return;
     accountList.removeAllViews();
 
-    TextView intro = label("Pilih akun untuk berpindah", C_MUTED, 12, false);
-    intro.setPadding(dp(2), 0, dp(2), dp(12));
+    TextView intro = label("Pilih akun untuk berpindah", C_MUTED, 13, false);
+    intro.setPadding(dp(2), dp(4), dp(2), dp(12));
     accountList.addView(intro, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -588,10 +648,11 @@ public class MainActivity extends Activity {
       LinearLayout card = new LinearLayout(this);
       card.setOrientation(LinearLayout.HORIZONTAL);
       card.setGravity(Gravity.CENTER_VERTICAL);
-      card.setPadding(dp(12), dp(12), dp(10), dp(12));
+      card.setPadding(dp(12), dp(12), dp(12), dp(12));
       card.setBackground(bgStroke(active ? C_PANEL2 : C_PANEL, 14,
           active ? C_ACCENT : C_LINE, 1));
       card.setClickable(true);
+      rippleForeground(card, 14);
       card.setOnClickListener(v -> {
         if (id == activeId) {
           hidePanels();
@@ -639,12 +700,14 @@ public class MainActivity extends Activity {
       }
 
       Button del = pillButton("Hapus", false, 12);
-      del.setTextColor(C_DANGER);
-      del.setBackground(bg(C_PANEL, 10));
-      del.setPadding(dp(10), 0, dp(10), 0);
+      del.setTextColor(new ColorStateList(
+          new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}},
+          new int[]{C_DISABLED_TEXT, C_DANGER}));
+      del.setBackground(buttonBg(C_PANEL, C_PRESSED, C_DISABLED_BG, 10));
+      del.setPadding(dp(12), 0, dp(12), 0);
       del.setOnClickListener(v -> confirmDeleteAccount(id));
       card.addView(del, new LinearLayout.LayoutParams(
-          ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+          ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOUCH)));
 
       LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -653,12 +716,14 @@ public class MainActivity extends Activity {
     }
 
     Button add = pillButton("+  Tambah akun", false, 13);
-    add.setBackground(bg(C_PANEL2, 14));
-    add.setTextColor(C_ACCENT);
+    add.setBackground(buttonBg(C_PANEL2, C_PRESSED, C_DISABLED_BG, 14));
+    add.setTextColor(new ColorStateList(
+        new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}},
+        new int[]{C_DISABLED_TEXT, C_ACCENT}));
     add.setOnClickListener(v -> promptNewAccount());
     LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-    addLp.topMargin = dp(6);
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(TOUCH));
+    addLp.topMargin = dp(8);
     accountList.addView(add, addLp);
   }
 
@@ -677,16 +742,16 @@ public class MainActivity extends Activity {
 
     notifSummary = label("", C_TEXT, 13, false);
     notifSummary.setBackground(bgStroke(C_PANEL, 12, C_LINE, 1));
-    notifSummary.setPadding(dp(12), dp(10), dp(12), dp(10));
+    notifSummary.setPadding(dp(12), dp(12), dp(12), dp(12));
     LinearLayout.LayoutParams sumLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    sumLp.setMargins(dp(12), dp(12), dp(12), dp(2));
+    sumLp.setMargins(dp(16), dp(12), dp(16), dp(4));
     wrap.addView(notifSummary, sumLp);
 
     ScrollView sv = new ScrollView(this);
     notifList = new LinearLayout(this);
     notifList.setOrientation(LinearLayout.VERTICAL);
-    notifList.setPadding(dp(12), dp(8), dp(12), dp(12));
+    notifList.setPadding(dp(16), dp(8), dp(16), dp(16));
     sv.addView(notifList, new ScrollView.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     wrap.addView(sv, new LinearLayout.LayoutParams(
@@ -695,7 +760,7 @@ public class MainActivity extends Activity {
     LinearLayout actions = new LinearLayout(this);
     actions.setOrientation(LinearLayout.VERTICAL);
     actions.setBackgroundColor(C_PANEL);
-    actions.setPadding(dp(12), dp(10), dp(12), dp(12));
+    actions.setPadding(dp(16), dp(12), dp(16), dp(16));
 
     Button approveAll = pillButton("Setujui semua", true, 13);
     approveAll.setOnClickListener(v -> {
@@ -707,7 +772,7 @@ public class MainActivity extends Activity {
       approveAllPending();
     });
     actions.addView(approveAll, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(TOUCH)));
 
     LinearLayout second = new LinearLayout(this);
     second.setOrientation(LinearLayout.HORIZONTAL);
@@ -720,7 +785,7 @@ public class MainActivity extends Activity {
       hidePanels();
       syncAllNotifications();
     });
-    LinearLayout.LayoutParams halfLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+    LinearLayout.LayoutParams halfLp = new LinearLayout.LayoutParams(0, dp(TOUCH), 1f);
     second.addView(syncAll, halfLp);
 
     Button clear = pillButton("Bersihkan", false, 12);
@@ -733,7 +798,7 @@ public class MainActivity extends Activity {
       refreshNotifPanel();
       Toast.makeText(this, "Daftar notif dibersihkan", Toast.LENGTH_SHORT).show();
     });
-    LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+    LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(0, dp(TOUCH), 1f);
     clearLp.leftMargin = dp(8);
     second.addView(clear, clearLp);
     actions.addView(second, rowLp);
@@ -809,8 +874,9 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(bgStroke(C_PANEL, 12, C_LINE, 1));
-        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setPadding(dp(12), dp(12), dp(12), dp(12));
         card.setClickable(true);
+        rippleForeground(card, 12);
         card.setOnClickListener(v -> openNotifItem(id, target));
 
         TextView titleView = label(title, C_TEXT, 13, false);
@@ -818,7 +884,7 @@ public class MainActivity extends Activity {
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         card.addView(titleView, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView sub = label("Ketuk untuk buka di akun ini", C_MUTED, 11, false);
+        TextView sub = label("Ketuk untuk buka di akun ini", C_MUTED, 12, false);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         subLp.topMargin = dp(4);
@@ -994,15 +1060,15 @@ public class MainActivity extends Activity {
 
     downloadSummary = label("", C_TEXT, 13, false);
     downloadSummary.setBackground(bgStroke(C_PANEL, 12, C_LINE, 1));
-    downloadSummary.setPadding(dp(12), dp(10), dp(12), dp(10));
+    downloadSummary.setPadding(dp(12), dp(12), dp(12), dp(12));
     LinearLayout.LayoutParams sumLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    sumLp.setMargins(dp(12), dp(12), dp(12), dp(8));
+    sumLp.setMargins(dp(16), dp(12), dp(16), dp(8));
     wrap.addView(downloadSummary, sumLp);
 
     HorizontalScrollView filterScroll = new HorizontalScrollView(this);
     filterScroll.setHorizontalScrollBarEnabled(false);
-    filterScroll.setPadding(dp(12), 0, dp(12), dp(6));
+    filterScroll.setPadding(dp(16), 0, dp(16), dp(8));
     downloadFilterRow = new LinearLayout(this);
     downloadFilterRow.setOrientation(LinearLayout.HORIZONTAL);
     downloadFilterRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1014,7 +1080,7 @@ public class MainActivity extends Activity {
     ScrollView sv = new ScrollView(this);
     downloadList = new LinearLayout(this);
     downloadList.setOrientation(LinearLayout.VERTICAL);
-    downloadList.setPadding(dp(12), dp(4), dp(12), dp(12));
+    downloadList.setPadding(dp(16), dp(4), dp(16), dp(16));
     sv.addView(downloadList, new ScrollView.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     wrap.addView(sv, new LinearLayout.LayoutParams(
@@ -1023,12 +1089,12 @@ public class MainActivity extends Activity {
     LinearLayout actions = new LinearLayout(this);
     actions.setOrientation(LinearLayout.VERTICAL);
     actions.setBackgroundColor(C_PANEL);
-    actions.setPadding(dp(12), dp(10), dp(12), dp(12));
+    actions.setPadding(dp(16), dp(12), dp(16), dp(16));
 
     dlSelectedBtn = pillButton("Download dipilih", true, 13);
     dlSelectedBtn.setOnClickListener(v -> downloadSelected());
     actions.addView(dlSelectedBtn, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(TOUCH)));
 
     LinearLayout second = new LinearLayout(this);
     second.setOrientation(LinearLayout.HORIZONTAL);
@@ -1038,11 +1104,11 @@ public class MainActivity extends Activity {
 
     dlAllBtn = pillButton("Download semua", false, 12);
     dlAllBtn.setOnClickListener(v -> downloadAllInFilter());
-    second.addView(dlAllBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
+    second.addView(dlAllBtn, new LinearLayout.LayoutParams(0, dp(TOUCH), 1f));
 
     Button pageBtn = pillButton("Halaman ini", false, 12);
     pageBtn.setOnClickListener(v -> openMediaPicker());
-    LinearLayout.LayoutParams halfLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+    LinearLayout.LayoutParams halfLp = new LinearLayout.LayoutParams(0, dp(TOUCH), 1f);
     halfLp.leftMargin = dp(8);
     second.addView(pageBtn, halfLp);
     actions.addView(second, rowLp);
@@ -1098,8 +1164,8 @@ public class MainActivity extends Activity {
 
     downloadFilterRow.removeAllViews();
     LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-    chipLp.rightMargin = dp(6);
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOUCH));
+    chipLp.rightMargin = dp(8);
     downloadFilterRow.addView(
         filterChip("Semua (" + mediaIndex.total() + ")", downloadFilter == 0, 0), chipLp);
     for (int i = 0; i < accounts.length(); i++) {
@@ -1140,7 +1206,9 @@ public class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackground(bgStroke(C_PANEL, 12, C_LINE, 1));
-        row.setPadding(dp(8), dp(8), dp(10), dp(8));
+        row.setPadding(dp(8), dp(10), dp(12), dp(10));
+        row.setClickable(true);
+        rippleForeground(row, 12);
 
         final CheckBox cb = new CheckBox(this);
         cb.setChecked(mediaChecked.contains(key));
@@ -1150,21 +1218,21 @@ public class MainActivity extends Activity {
           else mediaChecked.remove(key);
           updateDownloadButtons();
         });
-        row.addView(cb, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        row.addView(cb, new LinearLayout.LayoutParams(dp(TOUCH), dp(TOUCH)));
 
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
-        TextView title = label(mediaLabel(o), C_TEXT, 13, false);
+        TextView title = label(mediaLabel(o), C_TEXT, 14, false);
         title.setMaxLines(1);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(title, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         JSONObject acc = findAccount(e.accountId);
         String accName = acc == null ? "Akun " + e.accountId : acc.optString("name", "Akun " + e.accountId);
-        TextView sub = label("Akun: " + accName, C_MUTED, 11, false);
+        TextView sub = label("Akun: " + accName, C_MUTED, 12, false);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(3);
+        subLp.topMargin = dp(4);
         texts.addView(sub, subLp);
         LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -1452,12 +1520,18 @@ public class MainActivity extends Activity {
   @Override
   protected void onResume() {
     super.onResume();
+    resumed = true;
     if (web != null) web.resumeTimers();
     if (waitingInstallPermission && canInstallPackages()) {
       waitingInstallPermission = false;
       File f = ApkProvider.file(this);
       if (f.exists() && f.length() > 0) installUpdate();
       else startUpdateDownload();
+    } else {
+      // Catch releases published while the app was in the background.
+      ui.postDelayed(() -> checkUpdate(true), 600);
+      ui.removeCallbacks(updatePoll);
+      ui.postDelayed(updatePoll, UPDATE_POLL_MS);
     }
   }
 
@@ -1512,7 +1586,7 @@ public class MainActivity extends Activity {
   private void checkUpdate(boolean silent) {
     if (checkingUpdate || downloadingUpdate) return;
     long now = System.currentTimeMillis();
-    if (silent && now - lastUpdateCheck < 60000L) return;
+    if (silent && now - lastUpdateCheck < UPDATE_RESUME_GAP_MS) return;
     lastUpdateCheck = now;
     checkingUpdate = true;
     new Thread(() -> {
@@ -1561,7 +1635,12 @@ public class MainActivity extends Activity {
           return;
         }
         if (compareVersions(foundTag, appVersion()) <= 0) {
+          latestTag = null;
+          latestApkUrl = null;
           if (updateBanner != null) updateBanner.setVisibility(View.GONE);
+          File stale = ApkProvider.file(this);
+          if (stale.exists()) stale.delete();
+          updatePrefs().edit().remove("ready_tag").apply();
           if (!silent) {
             Toast.makeText(this, "Sudah versi terbaru (" + appVersion() + ")", Toast.LENGTH_SHORT).show();
           }
@@ -1569,76 +1648,133 @@ public class MainActivity extends Activity {
         }
         latestTag = foundTag;
         latestApkUrl = foundUrl;
-        if (updateText != null) updateText.setText("Versi " + foundTag + " tersedia");
-        if (updateBtn != null) {
-          updateBtn.setText("Unduh");
-          updateBtn.setEnabled(true);
-        }
-        if (updateBanner != null) updateBanner.setVisibility(View.VISIBLE);
-        if (!silent) promptUpdate();
+        // Auto-update: fetch the APK as soon as a new release appears, then
+        // hand it to the system installer without waiting for a tap.
+        showUpdateState();
+        if (!updateReady(latestTag)) startUpdateDownload();
       });
     }, "muse-update-check").start();
   }
 
-  private void promptUpdate() {
-    if (latestTag == null || latestApkUrl == null) {
-      checkUpdate(false);
+  private SharedPreferences updatePrefs() {
+    return getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE);
+  }
+
+  // A cached update is only trusted when the tag matches and the file still
+  // starts with a zip header (PK), so a truncated download is never installed.
+  private static boolean validApk(File f) {
+    if (f == null || !f.exists() || f.length() < 1024) return false;
+    try (FileInputStream in = new FileInputStream(f)) {
+      byte[] h = new byte[2];
+      return in.read(h) == 2 && h[0] == 'P' && h[1] == 'K';
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  private boolean updateReady(String tag) {
+    if (tag == null) return false;
+    return tag.equals(updatePrefs().getString("ready_tag", ""))
+        && validApk(ApkProvider.file(this));
+  }
+
+  private void onUpdateButton() {
+    if (latestTag == null || latestApkUrl == null) return;
+    if (updateReady(latestTag)) installUpdate();
+    else if (!downloadingUpdate) startUpdateDownload();
+  }
+
+  private void showUpdateState() {
+    if (latestTag == null) return;
+    if (updateBanner != null) updateBanner.setVisibility(View.VISIBLE);
+    if (updateReady(latestTag)) {
+      if (updateText != null) updateText.setText("Update " + latestTag + " siap dipasang");
+      if (updateBtn != null) {
+        updateBtn.setEnabled(true);
+        updateBtn.setText("Pasang");
+      }
+      autoInstallReady();
       return;
     }
-    new AlertDialog.Builder(this)
-        .setTitle("Update tersedia")
-        .setMessage("Versi " + latestTag + " sudah di GitHub (terpasang: " + appVersion() + "). Unduh dan pasang sekarang?")
-        .setPositiveButton("Update sekarang", (d, w) -> startUpdateDownload())
-        .setNegativeButton("Nanti", null)
-        .show();
+    if (downloadingUpdate) return;
+    if (updateText != null) updateText.setText("Versi " + latestTag + " tersedia");
+    if (updateBtn != null) {
+      updateBtn.setEnabled(true);
+      updateBtn.setText("Unduh");
+    }
+  }
+
+  // Opens the system installer once per downloaded tag. If the "install unknown
+  // apps" permission is still off, the banner asks for one tap instead of
+  // throwing the user into Settings unprompted.
+  private void autoInstallReady() {
+    if (latestTag == null || !updateReady(latestTag)) return;
+    if (!canInstallPackages()) {
+      if (updateText != null) updateText.setText("Update " + latestTag + " siap · ketuk Pasang");
+      return;
+    }
+    if (latestTag.equals(autoInstallTag)) return;
+    autoInstallTag = latestTag;
+    installUpdate();
   }
 
   private void startUpdateDownload() {
-    if (downloadingUpdate || latestApkUrl == null) return;
-    if (!canInstallPackages()) {
-      waitingInstallPermission = true;
-      if (updateBtn != null) updateBtn.setText("Izinkan...");
-      Toast.makeText(this, "Izinkan install aplikasi ini, lalu kembali", Toast.LENGTH_LONG).show();
-      try {
-        Intent it = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-            Uri.parse("package:" + getPackageName()));
-        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(it);
-      } catch (Exception e) {
-        Toast.makeText(this, "Buka Setelan > Install unknown apps", Toast.LENGTH_LONG).show();
-      }
-      return;
+    if (downloadingUpdate || latestApkUrl == null || latestTag == null) return;
+    final String tag = latestTag;
+    final String url = latestApkUrl;
+    File out = ApkProvider.file(this);
+    if (!updateReady(tag)) {
+      updatePrefs().edit().remove("ready_tag").apply();
+      if (out.exists()) out.delete();
     }
     downloadingUpdate = true;
     if (updateBtn != null) {
       updateBtn.setEnabled(false);
-      updateBtn.setText("Mengunduh...");
+      updateBtn.setText("Mengunduh…");
     }
-    if (updateText != null) updateText.setText("Mengunduh " + latestTag + "...");
-    Toast.makeText(this, "Mengunduh update " + latestTag, Toast.LENGTH_SHORT).show();
-    final String url = latestApkUrl;
+    if (updateText != null) updateText.setText("Mengunduh update " + tag + "…");
+    final int[] lastPct = {0};
     new Thread(() -> {
       boolean ok = false;
       HttpURLConnection c = null;
       File tmp = new File(getCacheDir(), ApkProvider.FILE_NAME + ".part");
-      File out = ApkProvider.file(this);
+      File target = ApkProvider.file(this);
       try {
         c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(15000);
         c.setReadTimeout(30000);
         c.setInstanceFollowRedirects(true);
         c.setRequestProperty("User-Agent", "MuseMultidesk-Android");
-        if (c.getResponseCode() == 200) {
+        int code = c.getResponseCode();
+        if (code == 200) {
+          long total = c.getContentLengthLong();
+          long read = 0;
+          long lastPost = 0;
           try (InputStream in = c.getInputStream();
                OutputStream os = new FileOutputStream(tmp)) {
             byte[] b = new byte[16384];
             int n;
-            while ((n = in.read(b)) > 0) os.write(b, 0, n);
+            while ((n = in.read(b)) > 0) {
+              os.write(b, 0, n);
+              read += n;
+              long now = System.currentTimeMillis();
+              if (total > 0 && now - lastPost > 400) {
+                lastPost = now;
+                final int pct = (int) Math.min(99, read * 100 / total);
+                ui.post(() -> {
+                  if (downloadingUpdate && pct > lastPct[0] && updateText != null) {
+                    lastPct[0] = pct;
+                    updateText.setText("Mengunduh update " + tag + "… " + pct + "%");
+                  }
+                });
+              }
+            }
             os.flush();
           }
-          ok = tmp.length() > 0 && tmp.renameTo(out);
-        } else if (out.exists() && out.length() > 0) {
-          ok = true; // already downloaded earlier
+          if (validApk(tmp)) {
+            if (target.exists()) target.delete();
+            ok = tmp.renameTo(target) && validApk(target);
+          }
         }
       } catch (Exception ignored) {
       } finally {
@@ -1648,18 +1784,15 @@ public class MainActivity extends Activity {
       final boolean done = ok;
       ui.post(() -> {
         downloadingUpdate = false;
-        if (updateBtn != null) updateBtn.setEnabled(true);
         if (!done) {
-          if (updateText != null) {
-            updateText.setText("Versi " + (latestTag == null ? "" : latestTag) + " tersedia");
-          }
-          if (updateBtn != null) updateBtn.setText("Unduh");
+          showUpdateState();
           Toast.makeText(this, "Gagal mengunduh update", Toast.LENGTH_SHORT).show();
           return;
         }
-        if (updateText != null) updateText.setText("Update siap dipasang");
-        if (updateBtn != null) updateBtn.setText("Pasang");
-        installUpdate();
+        updatePrefs().edit().putString("ready_tag", tag).apply();
+        autoInstallTag = null;
+        Toast.makeText(this, "Update " + tag + " siap dipasang", Toast.LENGTH_SHORT).show();
+        showUpdateState();
       });
     }, "muse-update-download").start();
   }
@@ -1998,7 +2131,7 @@ public class MainActivity extends Activity {
     groupPartRow = new LinearLayout(this);
     groupPartRow.setOrientation(LinearLayout.HORIZONTAL);
     groupPartRow.setGravity(Gravity.CENTER_VERTICAL);
-    groupPartRow.setPadding(dp(10), dp(2), dp(10), dp(8));
+    groupPartRow.setPadding(dp(12), dp(4), dp(12), dp(8));
     partScroll.addView(groupPartRow, new HorizontalScrollView.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     groupPanel.addView(partScroll, new LinearLayout.LayoutParams(
@@ -2024,11 +2157,11 @@ public class MainActivity extends Activity {
     inputRow.setOrientation(LinearLayout.HORIZONTAL);
     inputRow.setGravity(Gravity.CENTER_VERTICAL);
     inputRow.setBackgroundColor(C_PANEL);
-    inputRow.setPadding(dp(10), dp(8), dp(10), dp(8));
+    inputRow.setPadding(dp(12), dp(8), dp(12), dp(10));
 
     groupInput = new EditText(this);
     groupInput.setHint("Tulis pesan... @akun1 untuk pilih akun");
-    groupInput.setHintTextColor(0xFF6F7899);
+    groupInput.setHintTextColor(C_HINT);
     groupInput.setTextColor(C_TEXT);
     groupInput.setTextSize(14);
     groupInput.setMaxLines(4);
@@ -2043,7 +2176,7 @@ public class MainActivity extends Activity {
     groupSend = pillButton("Kirim", true, 13);
     groupSend.setOnClickListener(v -> sendGroupMessage());
     LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, dp(44));
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOUCH));
     sendLp.leftMargin = dp(8);
     inputRow.addView(groupSend, sendLp);
     groupPanel.addView(inputRow, new LinearLayout.LayoutParams(
@@ -2124,10 +2257,10 @@ public class MainActivity extends Activity {
       groupPartRow.addView(chip, clp);
     }
     Button edit = pillButton("+ Peserta", false, 12);
-    edit.setBackground(bg(C_PANEL2, 14));
+    edit.setBackground(buttonBg(C_PANEL2, C_PRESSED, C_DISABLED_BG, 14));
     edit.setOnClickListener(v -> showParticipantPicker());
     groupPartRow.addView(edit, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+        ViewGroup.LayoutParams.WRAP_CONTENT, dp(TOUCH)));
   }
 
   private void showParticipantPicker() {
@@ -2432,7 +2565,7 @@ public class MainActivity extends Activity {
     final EditText input = new EditText(this);
     input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
     input.setHint("Nama akun");
-    input.setHintTextColor(0xFF6F7899);
+    input.setHintTextColor(C_HINT);
     input.setTextColor(C_TEXT);
     input.setTextSize(15);
     input.setSingleLine(true);
@@ -2638,6 +2771,8 @@ public class MainActivity extends Activity {
 
   @Override
   protected void onPause() {
+    resumed = false;
+    ui.removeCallbacks(updatePoll);
     if (web != null) {
       saveCookies(activeId);
       web.onPause();
@@ -2658,6 +2793,7 @@ public class MainActivity extends Activity {
 
   @Override
   protected void onDestroy() {
+    ui.removeCallbacks(updatePoll);
     dropTempPopup();
     if (media != null) media.shutdown();
     if (web != null) {

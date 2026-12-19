@@ -10,8 +10,8 @@ android {
         applicationId "id.muse.multidesk"
         minSdk 29
         targetSdk 34
-        versionCode 5
-        versionName "1.2.2"
+        versionCode 6
+        versionName "1.2.3"
 
         // No native libraries anywhere in this module, so the APK is universal:
         // the same file installs on armeabi-v7a (Redmi 9C / Helio G35) and on
